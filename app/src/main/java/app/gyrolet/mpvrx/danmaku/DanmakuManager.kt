@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import okhttp3.Request
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 data class DanmakuComment(
@@ -75,12 +76,33 @@ object DanmakuManager {
   @Volatile private var activeKey: String? = null
   @Volatile private var fetchJob: Job? = null
 
+  private val streamMappings = ConcurrentHashMap<String, JellyfinStreamRef>()
+
   private val originRegex = Regex("^(https?://[^/]+)", RegexOption.IGNORE_CASE)
   private val itemRegex = Regex("/(?:videos|items)/([A-Fa-f0-9-]{16,64})/", RegexOption.IGNORE_CASE)
   private val apiKeyRegex = Regex("[?&](?:api_key|token)=([^&#]+)", RegexOption.IGNORE_CASE)
 
+  fun registerStreamMapping(
+    streamUrl: String,
+    origin: String,
+    itemId: String,
+    apiKey: String,
+  ) {
+    if (streamUrl.isBlank() || origin.isBlank() || itemId.isBlank() || apiKey.isBlank()) return
+    if (streamMappings.size > 512) {
+      streamMappings.clear()
+    }
+    streamMappings[streamUrl] = JellyfinStreamRef(origin = origin, itemId = itemId, apiKey = apiKey)
+  }
+
+  fun lookupStreamMapping(rawPath: String?): JellyfinStreamRef? {
+    if (rawPath.isNullOrBlank()) return null
+    return streamMappings[rawPath]
+  }
+
   fun parseJellyfinStream(rawPath: String?): JellyfinStreamRef? {
     if (rawPath.isNullOrBlank()) return null
+    streamMappings[rawPath]?.let { return it }
     val origin = originRegex.find(rawPath)?.groupValues?.getOrNull(1) ?: return null
     val itemId = itemRegex.find(rawPath)?.groupValues?.getOrNull(1) ?: return null
     val apiKey = apiKeyRegex.find(rawPath)?.groupValues?.getOrNull(1) ?: return null

@@ -6,10 +6,13 @@ package app.gyrolet.mpvrx.danmaku
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -24,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -43,14 +47,17 @@ import app.gyrolet.mpvrx.ui.theme.spacing
 import org.koin.compose.koinInject
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DanmakuPanel(
   onDismissRequest: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val context = LocalContext.current
   val prefs = koinInject<DanmakuPreferences>()
   val enabled by prefs.enabled.collectAsState()
   val serverUrl by prefs.serverUrl.collectAsState()
+  val fontFamily by prefs.fontFamily.collectAsState()
   val fontSizeSp by prefs.fontSizeSp.collectAsState()
   val opacity by prefs.opacity.collectAsState()
   val displayArea by prefs.displayArea.collectAsState()
@@ -64,6 +71,7 @@ fun DanmakuPanel(
   val blockColor by prefs.blockColor.collectAsState()
 
   val loadState by DanmakuManager.state.collectAsState()
+  val fontOptions = remember(context) { DanmakuFonts.listAvailableOptions(context) }
   var serverDraft by remember(serverUrl) { mutableStateOf(serverUrl) }
 
   DraggablePanel(
@@ -230,7 +238,7 @@ fun DanmakuPanel(
         }
       }
 
-      // Card 2: Filters & Typography toggles
+      // Card 2: Font picker + Filters & Typography toggles
       Card(
         shape = rememberConnectedShape(2, 4, ConnectedLayout.Vertical),
         colors = panelCardsColors(),
@@ -239,6 +247,31 @@ fun DanmakuPanel(
           modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.medium),
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+          Text(
+            text = "弹幕字体",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Medium,
+          )
+          FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            fontOptions.forEach { opt ->
+              FilterChip(
+                selected = fontFamily == opt.key,
+                onClick = { prefs.fontFamily.set(opt.key) },
+                enabled = enabled,
+                label = {
+                  Text(
+                    text = opt.label,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                },
+              )
+            }
+          }
           DanmakuToggleRow("粗体文字（B站风格）", boldText, enabled) { prefs.boldText.set(it) }
           DanmakuToggleRow("屏蔽顶部固定弹幕", blockTop, enabled) { prefs.blockTop.set(it) }
           DanmakuToggleRow("屏蔽底部固定弹幕", blockBottom, enabled) { prefs.blockBottom.set(it) }

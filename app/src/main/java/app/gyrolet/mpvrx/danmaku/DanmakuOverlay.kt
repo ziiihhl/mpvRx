@@ -22,6 +22,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -72,7 +73,7 @@ private class DanmakuRendererState {
 
   // Track last layout metrics to re-measure cleanly on font/bold changes
   var lastFontSizePx: Float = -1f
-  var lastBold: Boolean = true
+  var lastTypeface: Typeface? = null
   var lastVideoRect: RectF = RectF()
 
   fun updateComments(newComments: List<DanmakuComment>) {
@@ -85,16 +86,15 @@ private class DanmakuRendererState {
     fontSizePx: Float,
     strokeWidthPx: Float,
     opacity: Float,
-    bold: Boolean,
+    typeface: Typeface,
   ) {
-    val tf = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-    if (fontSizePx != lastFontSizePx || bold != lastBold) {
+    if (fontSizePx != lastFontSizePx || typeface !== lastTypeface) {
       fillPaint.textSize = fontSizePx
-      fillPaint.typeface = tf
+      fillPaint.typeface = typeface
       strokePaint.textSize = fontSizePx
-      strokePaint.typeface = tf
+      strokePaint.typeface = typeface
       lastFontSizePx = fontSizePx
-      lastBold = bold
+      lastTypeface = typeface
     }
     strokePaint.strokeWidth = strokeWidthPx
     val fillAlpha = (opacity.coerceIn(0.15f, 1f) * 255f).roundToInt()
@@ -426,6 +426,7 @@ fun DanmakuOverlay(
   val prefs = koinInject<DanmakuPreferences>()
   val enabled by prefs.enabled.collectAsState()
   val serverUrl by prefs.serverUrl.collectAsState()
+  val fontFamily by prefs.fontFamily.collectAsState()
   val fontSizeSp by prefs.fontSizeSp.collectAsState()
   val opacity by prefs.opacity.collectAsState()
   val displayArea by prefs.displayArea.collectAsState()
@@ -461,9 +462,14 @@ fun DanmakuOverlay(
 
   if (!enabled || loadedComments.isEmpty()) return
 
+  val context = LocalContext.current
   val density = LocalDensity.current
   val fontSizePx = with(density) { fontSizeSp.sp.toPx() }
   val strokeWidthPx = with(density) { strokeWidthDp.dp.toPx() }
+  val activeTypeface =
+    remember(fontFamily, boldText) {
+      DanmakuFonts.resolve(context, fontFamily, boldText)
+    }
 
   val currentMpvPos by rememberUpdatedState(mpvPos)
   val currentPaused by rememberUpdatedState(paused ?: false)
@@ -494,7 +500,7 @@ fun DanmakuOverlay(
       fontSizePx = fontSizePx,
       strokeWidthPx = strokeWidthPx,
       opacity = opacity,
-      bold = boldText,
+      typeface = activeTypeface,
     )
     parseVideoRect(videoRectProp, size.width, size.height, renderer.lastVideoRect)
     drawIntoCanvas { composeCanvas ->

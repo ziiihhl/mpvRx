@@ -167,6 +167,7 @@ data class JellyfinItem(
   val audioSampleRate: Int? = null,
   val audioBitDepth: Int? = null,
   val audioBitRate: Long? = null,
+  val directStreamUrl: String? = null,
 ) {
   val directors: List<JellyfinPerson>
     get() = people.filter { it.type.equals("Director", ignoreCase = true) }.distinctBy { it.id }

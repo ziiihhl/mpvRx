@@ -1200,6 +1200,23 @@ class JellyfinClient(
     val parentIndexNumber = obj["ParentIndexNumber"]?.jsonPrimitive?.intOrNull
     val childCount = obj["ChildCount"]?.jsonPrimitive?.intOrNull
     val container = obj["Container"]?.jsonPrimitive?.content
+    val directStreamUrl =
+      obj["MediaSources"]
+        ?.jsonArray
+        ?.firstOrNull()
+        ?.let { it as? JsonObject }
+        ?.let { ms ->
+          val protocol = ms["Protocol"]?.jsonPrimitive?.content
+          val path = ms["Path"]?.jsonPrimitive?.content?.trim()
+          if (protocol.equals("Http", ignoreCase = true) &&
+            !path.isNullOrBlank() &&
+            (path.startsWith("http://", ignoreCase = true) || path.startsWith("https://", ignoreCase = true))
+          ) {
+            path
+          } else {
+            null
+          }
+        }
     val premiereDate = obj["PremiereDate"]?.jsonPrimitive?.content
     val status = obj["Status"]?.jsonPrimitive?.content
 
@@ -1385,6 +1402,7 @@ class JellyfinClient(
       audioSampleRate = audioSampleRate,
       audioBitDepth = audioBitDepth,
       audioBitRate = audioBitRate,
+      directStreamUrl = directStreamUrl,
     )
   }
 

@@ -9,6 +9,7 @@
 
 package app.gyrolet.mpvrx.repository
 
+import app.gyrolet.mpvrx.danmaku.DanmakuManager
 import app.gyrolet.mpvrx.data.jellyfin.JellyfinClient
 import app.gyrolet.mpvrx.database.dao.JellyfinServerDao
 import app.gyrolet.mpvrx.database.entities.JellyfinServerEntity
@@ -207,13 +208,27 @@ class JellyfinRepository(
   fun getStreamUrl(
     server: JellyfinServer,
     item: JellyfinItem,
-  ): String =
-    client.getStreamUrl(
-      serverUrl = server.serverUrl,
+  ): String {
+    val direct =
+      item.directStreamUrl?.takeIf {
+        !item.isAudio && (it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true))
+      }
+    val resolved =
+      direct
+        ?: client.getStreamUrl(
+          serverUrl = server.serverUrl,
+          itemId = item.id,
+          token = server.accessToken,
+          isAudio = item.isAudio,
+        )
+    DanmakuManager.registerStreamMapping(
+      streamUrl = resolved,
+      origin = JellyfinClient.normalizeUrl(server.serverUrl),
       itemId = item.id,
-      token = server.accessToken,
-      isAudio = item.isAudio,
+      apiKey = server.accessToken,
     )
+    return resolved
+  }
 
   fun getImageUrl(
     server: JellyfinServer,

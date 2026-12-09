@@ -10,6 +10,7 @@
 package app.gyrolet.mpvrx.utils.media
 
 import android.net.Uri
+import app.gyrolet.mpvrx.danmaku.DanmakuManager
 import app.gyrolet.mpvrx.data.jellyfin.JellyfinClient
 import app.gyrolet.mpvrx.data.jellyfin.JellyfinClient.Companion.addJellyfinHeaders
 import app.gyrolet.mpvrx.network.SharedHttpClient
@@ -79,7 +80,15 @@ class JellyfinSessionReporter(
               it.equals("Items", ignoreCase = true)
           }
         if (mediaIndex == -1 || mediaIndex + 1 >= pathSegments.size) {
-          return null
+          val mapped = DanmakuManager.lookupStreamMapping(url) ?: return null
+          return JellyfinSessionReporter(
+            baseUrl = mapped.origin,
+            itemId = mapped.itemId,
+            apiKey = mapped.apiKey,
+            playSessionId = UUID.randomUUID().toString().replace("-", ""),
+            mediaSourceId = mapped.itemId,
+            httpClient = httpClient ?: defaultHttpClient,
+          )
         }
         val itemId = pathSegments[mediaIndex + 1]
         val apiKey =

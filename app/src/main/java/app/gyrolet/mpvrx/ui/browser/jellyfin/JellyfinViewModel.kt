@@ -2712,7 +2712,7 @@ class JellyfinViewModel(
 
       val freshItemDeferred =
         async {
-          if (!startFromBeginning) {
+          if (!startFromBeginning || (!isAudio && targetItem.directStreamUrl.isNullOrBlank())) {
             jellyfinRepository.getItem(server, targetItem.id).getOrNull()
           } else {
             null
@@ -2731,6 +2731,16 @@ class JellyfinViewModel(
         }
 
       val freshItem = freshItemDeferred.await() ?: targetItem
+      val effectiveStreamUrl = jellyfinRepository.getStreamUrl(server, freshItem)
+      val effectiveMediaIdentifier = PlaybackIdentity.forUri(effectiveStreamUrl)
+      val isDirectStrm = !freshItem.directStreamUrl.isNullOrBlank() && effectiveStreamUrl == freshItem.directStreamUrl
+      if (startFromBeginning && effectiveStreamUrl != streamUrl) {
+        val _ =
+          runCatching {
+            playbackStateRepository.deleteByTitle(effectiveMediaIdentifier)
+            playbackStateRepository.deleteByTitle(effectiveStreamUrl)
+          }
+      }
       val effectivePositionTicks =
         if (!startFromBeginning) {
           freshItem.playbackPositionTicks ?: targetItem.playbackPositionTicks ?: 0L
@@ -2743,13 +2753,13 @@ class JellyfinViewModel(
         val durationSec = (freshItem.runTimeTicks ?: targetItem.runTimeTicks ?: 0L) / JellyfinClient.TICKS_PER_SECOND
         val _ =
           runCatching {
-            val existing = playbackStateRepository.getVideoDataByTitle(mediaIdentifier)
+            val existing = playbackStateRepository.getVideoDataByTitle(effectiveMediaIdentifier)
             val stateToSave =
               existing?.copy(
                 lastPosition = positionSeconds,
                 timeRemaining = (durationSec - positionSeconds).toInt().coerceAtLeast(0),
               ) ?: PlaybackStateEntity(
-                mediaTitle = mediaIdentifier,
+                mediaTitle = effectiveMediaIdentifier,
                 lastPosition = positionSeconds,
                 playbackSpeed = 1.0,
                 videoZoom = 0f,
@@ -2894,14 +2904,18 @@ class JellyfinViewModel(
       }
 
       val headers =
-        mapOf(
-          "X-Emby-Token" to server.accessToken,
-          "X-Emby-Authorization" to JellyfinClient.authHeader(server.accessToken),
-        )
+        if (isDirectStrm) {
+          emptyMap()
+        } else {
+          mapOf(
+            "X-Emby-Token" to server.accessToken,
+            "X-Emby-Authorization" to JellyfinClient.authHeader(server.accessToken),
+          )
+        }
 
       withContext(Dispatchers.Main) {
         MediaUtils.playFile(
-          source = streamUrl,
+          source = effectiveStreamUrl,
           context = context,
           launchSource = if (isAudio) "jellyfin_music" else "jellyfin_stream",
           title = itemTitle,
