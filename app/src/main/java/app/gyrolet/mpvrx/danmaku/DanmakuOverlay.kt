@@ -75,7 +75,7 @@ private class DanmakuRendererState {
   var lastBold: Boolean = true
   var lastVideoRect: RectF = RectF()
 
-  fun setComments(newComments: List<DanmakuComment>) {
+  fun updateComments(newComments: List<DanmakuComment>) {
     if (comments === newComments) return
     comments = newComments
     resetAt(smoothVideoSec)
@@ -456,7 +456,7 @@ fun DanmakuOverlay(
 
   val loadedComments = (loadState as? DanmakuLoadState.Loaded)?.comments.orEmpty()
   LaunchedEffect(loadedComments) {
-    renderer.setComments(loadedComments)
+    renderer.updateComments(loadedComments)
   }
 
   if (!enabled || loadedComments.isEmpty()) return
