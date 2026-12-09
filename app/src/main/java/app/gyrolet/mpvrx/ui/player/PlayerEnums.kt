@@ -194,6 +194,7 @@ enum class Panels {
   LuaScripts,
   HdrScreenOutput,
   PlayerSettings,
+  Danmaku,
 }
 
 sealed class PlayerUpdates {

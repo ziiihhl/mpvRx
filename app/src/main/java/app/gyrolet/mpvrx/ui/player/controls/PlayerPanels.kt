@@ -29,6 +29,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import app.gyrolet.mpvrx.danmaku.DanmakuPanel
 import app.gyrolet.mpvrx.preferences.MpvConfigControlledFeatures
 import app.gyrolet.mpvrx.ui.player.Panels
 import app.gyrolet.mpvrx.ui.player.PlayerActivity
@@ -126,6 +127,9 @@ fun PlayerPanels(
             onDismissRequest = onDismissRequest,
           )
         }
+      }
+      Panels.Danmaku -> {
+        DanmakuPanel(onDismissRequest = onDismissRequest)
       }
     }
   }

@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.preferences.AdvancedPreferences
 import app.gyrolet.mpvrx.preferences.AudioPreferences
+import app.gyrolet.mpvrx.preferences.DanmakuPreferences
 import app.gyrolet.mpvrx.preferences.MpvConfigControlledFeatures
 import app.gyrolet.mpvrx.preferences.PlayerButton
 import app.gyrolet.mpvrx.preferences.PlayerClockFormat
@@ -812,6 +813,24 @@ fun RenderPlayerButton(
               else -> buttonContentColor
             },
           active = subtitlesActive,
+          modifier = Modifier.size(buttonSize),
+        )
+      }
+
+      PlayerButton.DANMAKU -> {
+        val danmakuPrefs = koinInject<DanmakuPreferences>()
+        val danmakuEnabled by danmakuPrefs.enabled.collectAsState()
+        ControlsButton(
+          Icons.RoundedFilled.Lyrics,
+          onClick = { onOpenPanel(Panels.Danmaku) },
+          onLongClick = { danmakuPrefs.enabled.set(!danmakuEnabled) },
+          color =
+            when {
+              danmakuEnabled -> MaterialTheme.colorScheme.primary
+              borderless -> controlColor
+              else -> buttonContentColor
+            },
+          active = danmakuEnabled,
           modifier = Modifier.size(buttonSize),
         )
       }

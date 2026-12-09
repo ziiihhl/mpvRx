@@ -6881,6 +6881,7 @@ class PlayerViewModel(
             "video_filters" -> Panels.VideoFilters
             "lua_scripts" -> Panels.LuaScripts
             "hdr_screen_output" -> Panels.HdrScreenOutput
+            "danmaku" -> Panels.Danmaku
             else -> Panels.None
           }
       }

@@ -39,6 +39,7 @@ enum class PlayerButton(
   VIDEO_QUALITY(Icons.RoundedFilled.Hd),
   AUDIO_TRACK(Icons.RoundedFilled.Audiotrack),
   SUBTITLES(Icons.RoundedFilled.Subtitles),
+  DANMAKU(Icons.RoundedFilled.Lyrics),
   CLIP(Icons.RoundedFilled.ContentCut),
   MORE_OPTIONS(Icons.RoundedFilled.MoreVert),
   CURRENT_CHAPTER(Icons.RoundedFilled.Bookmarks), // <-- CHANGED ICON
@@ -95,6 +96,7 @@ fun getPlayerButtonLabel(button: PlayerButton): String =
     PlayerButton.VIDEO_QUALITY -> stringResource(R.string.player_video_quality_button)
     PlayerButton.AUDIO_TRACK -> stringResource(R.string.btn_label_audio)
     PlayerButton.SUBTITLES -> stringResource(R.string.btn_label_subtitles)
+    PlayerButton.DANMAKU -> "弹幕"
     PlayerButton.CLIP -> stringResource(R.string.clip_action)
     PlayerButton.MORE_OPTIONS -> stringResource(R.string.btn_label_more)
     PlayerButton.CURRENT_CHAPTER -> stringResource(R.string.btn_label_chapter)

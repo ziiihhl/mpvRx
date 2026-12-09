@@ -137,8 +137,10 @@ android {
   productFlavors {
     create("standard") {
       dimension = "distribution"
+      applicationIdSuffix = ".danmaku"
+      resValue("string", "app_name", "mpvRx Danmaku")
       buildConfigField("boolean", "IS_PLAY_STORE_BUILD", "false")
-      buildConfigField("boolean", "ENABLE_UPDATE_FEATURE", "true")
+      buildConfigField("boolean", "ENABLE_UPDATE_FEATURE", "false")
       buildConfigField("String", "UPDATE_APK_VARIANT", "\"standard\"")
       buildConfigField("boolean", "SCOPED_STORAGE_ONLY", "false")
       buildConfigField("boolean", "MPV_SUPPORTS_VULKAN", "true")

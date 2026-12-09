@@ -72,6 +72,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.withStarted
 import app.gyrolet.mpvrx.R
+import app.gyrolet.mpvrx.danmaku.DanmakuOverlay
 import app.gyrolet.mpvrx.database.entities.PlaybackStateEntity
 import app.gyrolet.mpvrx.database.entities.PlaylistEntity
 import app.gyrolet.mpvrx.database.entities.PlaylistItemEntity
@@ -1456,6 +1457,7 @@ class PlayerActivity :
         MpvrxTheme {
           Box(modifier = Modifier.fillMaxSize()) {
             if (playerControlsReady) {
+              DanmakuOverlay(modifier = Modifier.fillMaxSize())
               PlayerControls(
                 viewModel = viewModel,
                 onBackPress = ::handleBackPress,
