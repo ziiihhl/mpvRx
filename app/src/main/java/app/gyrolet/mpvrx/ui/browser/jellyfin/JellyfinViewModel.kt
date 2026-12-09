@@ -2719,18 +2719,13 @@ class JellyfinViewModel(
           }
         }
 
-      val subsDeferred =
-        async {
-          if (!isAudio) {
-            jellyfinRepository
-              .getSubtitleTracks(server = server, itemId = targetItem.id)
-              .getOrDefault(emptyList())
-          } else {
-            emptyList()
-          }
-        }
-
       val freshItem = freshItemDeferred.await() ?: targetItem
+      val externalSubs =
+        if (!isAudio) {
+          jellyfinRepository.resolveExternalSubtitles(server, freshItem)
+        } else {
+          emptyList()
+        }
       val effectiveStreamUrl = jellyfinRepository.getStreamUrl(server, freshItem)
       val effectiveMediaIdentifier = PlaybackIdentity.forUri(effectiveStreamUrl)
       val isDirectStrm = !freshItem.directStreamUrl.isNullOrBlank() && effectiveStreamUrl == freshItem.directStreamUrl
@@ -2784,8 +2779,6 @@ class JellyfinViewModel(
           positionTicks = effectivePositionTicks,
         )
       }
-
-      val externalSubs = subsDeferred.await()
 
       var playlistArtists: List<String> = emptyList()
       var playlistDurations: List<Int> = emptyList()
@@ -2981,6 +2974,13 @@ class JellyfinViewModel(
 
     viewModelScope.launch(Dispatchers.IO) {
       val freshItem = jellyfinRepository.getItem(server, firstItem.id).getOrNull() ?: firstItem
+      val effectiveStreamUrl = jellyfinRepository.getStreamUrl(server, freshItem)
+      val effectiveMediaIdentifier = PlaybackIdentity.forUri(effectiveStreamUrl)
+      val isDirectStrm = !freshItem.directStreamUrl.isNullOrBlank() && effectiveStreamUrl == freshItem.directStreamUrl
+      if (playlistUris.isNotEmpty() && effectiveStreamUrl != streamUrl) {
+        playlistUris[0] = Uri.parse(effectiveStreamUrl)
+      }
+      val effectiveHeaders = if (isDirectStrm) emptyMap() else headers
       val effectivePositionTicks = freshItem.playbackPositionTicks ?: firstItem.playbackPositionTicks ?: 0L
       val positionSeconds = (effectivePositionTicks / JellyfinClient.TICKS_PER_SECOND).toInt()
 
@@ -2988,13 +2988,13 @@ class JellyfinViewModel(
         val durationSec = (freshItem.runTimeTicks ?: firstItem.runTimeTicks ?: 0L) / JellyfinClient.TICKS_PER_SECOND
         val _ =
           runCatching {
-            val existing = playbackStateRepository.getVideoDataByTitle(mediaIdentifier)
+            val existing = playbackStateRepository.getVideoDataByTitle(effectiveMediaIdentifier)
             val stateToSave =
               existing?.copy(
                 lastPosition = positionSeconds,
                 timeRemaining = (durationSec - positionSeconds).toInt().coerceAtLeast(0),
               ) ?: PlaybackStateEntity(
-                mediaTitle = mediaIdentifier,
+                mediaTitle = effectiveMediaIdentifier,
                 lastPosition = positionSeconds,
                 playbackSpeed = 1.0,
                 videoZoom = 0f,
@@ -3022,11 +3022,11 @@ class JellyfinViewModel(
       val playlistArtworks = if (isAudio) playable.map { jellyfinRepository.getImageUrl(server, it) } else emptyList()
       withContext(Dispatchers.Main) {
         MediaUtils.playFile(
-          source = streamUrl,
+          source = effectiveStreamUrl,
           context = context,
           launchSource = if (isAudio) "jellyfin_music" else "jellyfin_stream",
           title = itemTitle,
-          headers = headers,
+          headers = effectiveHeaders,
           mediaDescription = firstItem.overview,
           posterUrl = posterUrl,
           backdropUrl = backdropUrl,

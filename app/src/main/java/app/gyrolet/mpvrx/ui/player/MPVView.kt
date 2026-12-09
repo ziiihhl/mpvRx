@@ -1043,8 +1043,10 @@ class MPVView(
       add("sub-fonts-dir" to fontsDirPath)
       // Auto-detect subtitle encoding
       add("sub-codepage" to "auto")
-      // Allow embedded fonts from MKV/MP4 containers
+      // Allow embedded fonts from MKV/MP4 containers and pre-roll MKV subtitle attachments on HTTP seek/resume
       add("embeddedfonts" to "yes")
+      add("demuxer-mkv-subtitle-preroll" to "yes")
+      add("demuxer-mkv-subtitle-preroll-secs" to "2")
       // Auto-detect font provider (system fonts, embedded fonts, etc.)
       add("sub-font-provider" to "auto")
       add("sub-vsfilter-bidi-compat" to if (subtitlesPreferences.forceRtlSubtitles.get()) "yes" else "no")

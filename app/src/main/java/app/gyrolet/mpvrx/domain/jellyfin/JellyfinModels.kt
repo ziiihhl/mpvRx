@@ -119,6 +119,15 @@ data class JellyfinPerson(
 
 @Immutable
 @Serializable
+data class JellyfinExternalSubtitle(
+  val index: Int,
+  val codec: String,
+  val language: String?,
+  val displayTitle: String,
+  val deliveryUrl: String?,
+  val mediaSourceId: String,
+)
+
 data class JellyfinItem(
   val id: String,
   val name: String,
@@ -168,6 +177,7 @@ data class JellyfinItem(
   val audioBitDepth: Int? = null,
   val audioBitRate: Long? = null,
   val directStreamUrl: String? = null,
+  val externalSubtitles: List<JellyfinExternalSubtitle> = emptyList(),
 ) {
   val directors: List<JellyfinPerson>
     get() = people.filter { it.type.equals("Director", ignoreCase = true) }.distinctBy { it.id }

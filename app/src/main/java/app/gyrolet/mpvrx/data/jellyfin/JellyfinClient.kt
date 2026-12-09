@@ -15,6 +15,7 @@ import android.os.Build
 import app.gyrolet.mpvrx.BuildConfig
 import app.gyrolet.mpvrx.data.network.ServerUrlUtils
 import app.gyrolet.mpvrx.domain.jellyfin.JellyfinAuthResult
+import app.gyrolet.mpvrx.domain.jellyfin.JellyfinExternalSubtitle
 import app.gyrolet.mpvrx.domain.jellyfin.JellyfinItem
 import app.gyrolet.mpvrx.domain.jellyfin.JellyfinPerson
 import app.gyrolet.mpvrx.domain.jellyfin.JellyfinSortOrder
@@ -1200,23 +1201,48 @@ class JellyfinClient(
     val parentIndexNumber = obj["ParentIndexNumber"]?.jsonPrimitive?.intOrNull
     val childCount = obj["ChildCount"]?.jsonPrimitive?.intOrNull
     val container = obj["Container"]?.jsonPrimitive?.content
-    val directStreamUrl =
+    val firstMediaSource =
       obj["MediaSources"]
         ?.jsonArray
         ?.firstOrNull()
         ?.let { it as? JsonObject }
-        ?.let { ms ->
-          val protocol = ms["Protocol"]?.jsonPrimitive?.content
-          val path = ms["Path"]?.jsonPrimitive?.content?.trim()
-          if (protocol.equals("Http", ignoreCase = true) &&
-            !path.isNullOrBlank() &&
-            (path.startsWith("http://", ignoreCase = true) || path.startsWith("https://", ignoreCase = true))
-          ) {
-            path
-          } else {
-            null
-          }
+    val firstMediaSourceId = firstMediaSource?.get("Id")?.jsonPrimitive?.content ?: id
+    val directStreamUrl =
+      firstMediaSource?.let { ms ->
+        val protocol = ms["Protocol"]?.jsonPrimitive?.content
+        val path = ms["Path"]?.jsonPrimitive?.content?.trim()
+        if (protocol.equals("Http", ignoreCase = true) &&
+          !path.isNullOrBlank() &&
+          (path.startsWith("http://", ignoreCase = true) || path.startsWith("https://", ignoreCase = true))
+        ) {
+          path
+        } else {
+          null
         }
+      }
+    val externalSubtitles =
+      obj["MediaStreams"]
+        ?.jsonArray
+        ?.mapNotNull { element ->
+          val stream = element as? JsonObject ?: return@mapNotNull null
+          val stType = stream["Type"]?.jsonPrimitive?.content ?: return@mapNotNull null
+          if (!stType.equals("Subtitle", ignoreCase = true)) return@mapNotNull null
+          if (stream["IsExternal"]?.jsonPrimitive?.booleanOrNull != true) return@mapNotNull null
+          val index = stream["Index"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+          val codec = stream["Codec"]?.jsonPrimitive?.content ?: "srt"
+          val language = stream["Language"]?.jsonPrimitive?.content
+          val displayTitle = stream["DisplayTitle"]?.jsonPrimitive?.content ?: language ?: "Subtitle #$index"
+          val deliveryUrl = stream["DeliveryUrl"]?.jsonPrimitive?.content
+          JellyfinExternalSubtitle(
+            index = index,
+            codec = codec,
+            language = language,
+            displayTitle = displayTitle,
+            deliveryUrl = deliveryUrl,
+            mediaSourceId = firstMediaSourceId,
+          )
+        }
+        ?: emptyList()
     val premiereDate = obj["PremiereDate"]?.jsonPrimitive?.content
     val status = obj["Status"]?.jsonPrimitive?.content
 
@@ -1403,6 +1429,7 @@ class JellyfinClient(
       audioBitDepth = audioBitDepth,
       audioBitRate = audioBitRate,
       directStreamUrl = directStreamUrl,
+      externalSubtitles = externalSubtitles,
     )
   }
 

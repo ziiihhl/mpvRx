@@ -205,6 +205,29 @@ class JellyfinRepository(
       itemId = itemId,
     )
 
+  fun resolveExternalSubtitles(
+    server: JellyfinServer,
+    item: JellyfinItem,
+  ): List<PlaybackSubtitleTrack> {
+    if (item.externalSubtitles.isEmpty()) return emptyList()
+    val base = JellyfinClient.normalizeUrl(server.serverUrl)
+    val token = server.accessToken
+    return item.externalSubtitles.map { sub ->
+      val subUrl =
+        if (!sub.deliveryUrl.isNullOrBlank()) {
+          if (sub.deliveryUrl.startsWith("http", ignoreCase = true)) sub.deliveryUrl else "$base${sub.deliveryUrl}"
+        } else {
+          "$base/Videos/${item.id}/${sub.mediaSourceId}/Subtitles/${sub.index}/Stream.${sub.codec}"
+        }
+      val finalUrl = if (subUrl.contains("?")) "$subUrl&api_key=$token" else "$subUrl?api_key=$token"
+      PlaybackSubtitleTrack(
+        url = finalUrl,
+        label = sub.displayTitle,
+        languageCode = sub.language,
+      )
+    }
+  }
+
   fun getStreamUrl(
     server: JellyfinServer,
     item: JellyfinItem,

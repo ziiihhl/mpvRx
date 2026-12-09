@@ -4071,7 +4071,9 @@ object PlaybackSession : MPVLib.EventObserver {
     setPropertyString("cookies-file", AndroidCookieJar.playbackCookieFile(context).absolutePath)
     setPropertyString("cache", "auto")
     setPropertyString("cache-pause", "yes")
-    setPropertyString("demuxer-max-bytes", "64MiB")
+    setPropertyString("demuxer-max-bytes", "128MiB")
+    setPropertyString("demuxer-max-back-bytes", "32MiB")
+    setPropertyString("demuxer-readahead-secs", "60")
     setPropertyString("tls-verify", "yes")
     setPropertyString("tls-ca-file", "${context.filesDir.path}/cacert.pem")
     // Recover boundedly from transient HTTP/TLS disconnects, including non-seekable live inputs.
