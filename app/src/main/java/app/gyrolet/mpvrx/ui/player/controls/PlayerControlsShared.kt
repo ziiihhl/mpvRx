@@ -817,13 +817,13 @@ fun RenderPlayerButton(
         )
       }
 
-      PlayerButton.DANMAKU -> {
+      PlayerButton.DANMAKU_TOGGLE -> {
         val danmakuPrefs = koinInject<DanmakuPreferences>()
         val danmakuEnabled by danmakuPrefs.enabled.collectAsState()
         ControlsButton(
-          Icons.RoundedFilled.Lyrics,
-          onClick = { onOpenPanel(Panels.Danmaku) },
-          onLongClick = { danmakuPrefs.enabled.set(!danmakuEnabled) },
+          if (danmakuEnabled) Icons.RoundedFilled.DanmakuOn else Icons.RoundedFilled.DanmakuOff,
+          onClick = { danmakuPrefs.enabled.set(!danmakuEnabled) },
+          onLongClick = { onOpenPanel(Panels.Danmaku) },
           color =
             when {
               danmakuEnabled -> MaterialTheme.colorScheme.primary
@@ -831,6 +831,19 @@ fun RenderPlayerButton(
               else -> buttonContentColor
             },
           active = danmakuEnabled,
+          modifier = Modifier.size(buttonSize),
+        )
+      }
+
+      PlayerButton.DANMAKU -> {
+        val danmakuPrefs = koinInject<DanmakuPreferences>()
+        val danmakuEnabled by danmakuPrefs.enabled.collectAsState()
+        ControlsButton(
+          Icons.RoundedFilled.DanmakuSettings,
+          onClick = { onOpenPanel(Panels.Danmaku) },
+          onLongClick = { danmakuPrefs.enabled.set(!danmakuEnabled) },
+          color = if (borderless) controlColor else buttonContentColor,
+          active = false,
           modifier = Modifier.size(buttonSize),
         )
       }

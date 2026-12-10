@@ -208,7 +208,7 @@ class AppearancePreferences(
   val topRightControls =
     preferenceStore.getString(
       "top_right_controls",
-      "AUDIO_TRACK,SUBTITLES,DANMAKU,MORE_OPTIONS",
+      "AUDIO_TRACK,SUBTITLES,MORE_OPTIONS",
     )
 
   val bottomRightControls =
@@ -220,13 +220,13 @@ class AppearancePreferences(
   val bottomLeftControls =
     preferenceStore.getString(
       "bottom_left_controls",
-      "LOCK_CONTROLS,PLAYBACK_SPEED",
+      "LOCK_CONTROLS,PLAYBACK_SPEED,DANMAKU_TOGGLE,DANMAKU",
     )
 
   val portraitBottomControls =
     preferenceStore.getString(
       "portrait_bottom_controls",
-      "SCREEN_ROTATION,SWITCH_PLAYER_LAYOUT,AUDIO_TRACK,SUBTITLES,DANMAKU,PLAYBACK_SPEED,BACKGROUND_PLAYBACK,LOCK_CONTROLS,MORE_OPTIONS",
+      "SCREEN_ROTATION,SWITCH_PLAYER_LAYOUT,AUDIO_TRACK,SUBTITLES,DANMAKU_TOGGLE,DANMAKU,PLAYBACK_SPEED,BACKGROUND_PLAYBACK,LOCK_CONTROLS,MORE_OPTIONS",
     )
 
   private val castButtonMigrationComplete =
@@ -235,6 +235,8 @@ class AppearancePreferences(
     preferenceStore.getBoolean("clip_button_migration_complete", false)
   private val switchPlayerLayoutButtonMigrationComplete =
     preferenceStore.getBoolean("switch_player_layout_button_migration_complete", false)
+  private val danmakuSplitBottomLeftMigrationComplete =
+    preferenceStore.getBoolean("danmaku_split_bottom_left_migration_v1", false)
 
   init {
     // The advanced Liquid Glass optics rely on modern Android rendering primitives. A restored
@@ -309,6 +311,44 @@ class AppearancePreferences(
         )
       }
       switchPlayerLayoutButtonMigrationComplete.set(true)
+    }
+
+    if (!danmakuSplitBottomLeftMigrationComplete.get()) {
+      if (landscapeLayoutStored) {
+        val cleanedTopRight =
+          topRightControls
+            .get()
+            .split(',')
+            .map { it.trim().uppercase() }
+            .filter { it.isNotBlank() && it != "DANMAKU" && it != "DANMAKU_TOGGLE" }
+        topRightControls.set(cleanedTopRight.joinToString(","))
+
+        val cleanedBottomLeft =
+          bottomLeftControls
+            .get()
+            .split(',')
+            .map { it.trim().uppercase() }
+            .filter { it.isNotBlank() && it != "DANMAKU" && it != "DANMAKU_TOGGLE" }
+        bottomLeftControls.set((cleanedBottomLeft + listOf("DANMAKU_TOGGLE", "DANMAKU")).joinToString(","))
+      }
+      if (portraitLayoutStored) {
+        val currentPortrait =
+          portraitBottomControls
+            .get()
+            .split(',')
+            .map { it.trim().uppercase() }
+            .filter { it.isNotBlank() }
+        val migratedPortrait =
+          if ("DANMAKU" in currentPortrait && "DANMAKU_TOGGLE" !in currentPortrait) {
+            currentPortrait.flatMap { if (it == "DANMAKU") listOf("DANMAKU_TOGGLE", "DANMAKU") else listOf(it) }
+          } else if ("DANMAKU_TOGGLE" !in currentPortrait && "DANMAKU" !in currentPortrait) {
+            currentPortrait + listOf("DANMAKU_TOGGLE", "DANMAKU")
+          } else {
+            currentPortrait
+          }
+        portraitBottomControls.set(migratedPortrait.joinToString(","))
+      }
+      danmakuSplitBottomLeftMigrationComplete.set(true)
     }
   }
 

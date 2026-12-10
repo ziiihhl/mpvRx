@@ -341,6 +341,9 @@ object Icons {
     val Lock by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Lock) }
     val LockOpen by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Lock_open) }
     val Lyrics by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Lyrics) }
+    val DanmakuOn by lazy(LazyThreadSafetyMode.NONE) { AppIcon(app.gyrolet.mpvrx.R.drawable.ic_danmaku_on) }
+    val DanmakuOff by lazy(LazyThreadSafetyMode.NONE) { AppIcon(app.gyrolet.mpvrx.R.drawable.ic_danmaku_off) }
+    val DanmakuSettings by lazy(LazyThreadSafetyMode.NONE) { AppIcon(app.gyrolet.mpvrx.R.drawable.ic_danmaku_settings) }
     val MediaOutput by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Media_output) }
     val Memory by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Memory) }
     val Mic by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Mic) }

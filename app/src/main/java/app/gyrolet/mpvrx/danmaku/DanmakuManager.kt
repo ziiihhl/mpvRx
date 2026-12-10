@@ -43,6 +43,19 @@ data class DanmakuComment(
   val text: String,
 )
 
+data class DanmakuSourceOption(
+  val id: String,
+  val label: String,
+  val group: String,
+)
+
+data class DanmakuSourceConfig(
+  val availableSources: List<DanmakuSourceOption>,
+  val enabledSources: List<String>,
+  val mergeEnabled: Boolean,
+  val mergePairs: String,
+)
+
 sealed interface DanmakuLoadState {
   data object Idle : DanmakuLoadState
 
@@ -290,6 +303,96 @@ object DanmakuManager {
     activeKey = null
     _activeMetadata.value = null
     _state.value = DanmakuLoadState.Idle
+  }
+
+  suspend fun fetchSourceConfig(serverOverride: String): Result<DanmakuSourceConfig> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val ep = resolveGatewayEndpoint(activeRef, serverOverride)
+          ?: error("未找到可用的弹幕服务器授权（请先登录 Jellyfin 服务器）")
+        val url = "${ep.baseUrl}/sources?api_key=${URLEncoder.encode(ep.apiKey, "UTF-8")}"
+        val req =
+          Request
+            .Builder()
+            .url(url)
+            .header("User-Agent", "mpvRx-Danmaku/1.0")
+            .header("Accept", "application/json")
+            .build()
+        client.newCall(req).execute().use { resp ->
+          val body = resp.body.string()
+          if (!resp.isSuccessful) {
+            val msg = runCatching { JSONObject(body).optString("error", "") }.getOrDefault("")
+            error(msg.ifBlank { "HTTP ${resp.code}" })
+          }
+          parseSourceConfigJson(JSONObject(body))
+        }
+      }
+    }
+
+  suspend fun saveSourceConfig(
+    enabledSources: List<String>,
+    mergeEnabled: Boolean,
+    serverOverride: String,
+  ): Result<DanmakuSourceConfig> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        require(enabledSources.isNotEmpty()) { "至少需要启用 1 个弹幕源" }
+        val ep = resolveGatewayEndpoint(activeRef, serverOverride)
+          ?: error("未找到可用的弹幕服务器授权（请先登录 Jellyfin 服务器）")
+        val url = "${ep.baseUrl}/sources?api_key=${URLEncoder.encode(ep.apiKey, "UTF-8")}"
+        val payload =
+          JSONObject().apply {
+            put("enabled_sources", JSONArray(enabledSources))
+            put("merge_enabled", mergeEnabled)
+          }
+        val req =
+          Request
+            .Builder()
+            .url(url)
+            .header("User-Agent", "mpvRx-Danmaku/1.0")
+            .header("Accept", "application/json")
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        client.newCall(req).execute().use { resp ->
+          val body = resp.body.string()
+          if (!resp.isSuccessful) {
+            val msg = runCatching { JSONObject(body).optString("error", "") }.getOrDefault("")
+            error(msg.ifBlank { "HTTP ${resp.code}" })
+          }
+          parseSourceConfigJson(JSONObject(body))
+        }
+      }
+    }
+
+  private fun parseSourceConfigJson(root: JSONObject): DanmakuSourceConfig {
+    if (!root.optBoolean("ok", false)) {
+      error(root.optString("error", "弹幕源配置读取失败"))
+    }
+    val availArr = root.optJSONArray("available_sources") ?: JSONArray()
+    val available =
+      buildList {
+        for (i in 0 until availArr.length()) {
+          val o = availArr.optJSONObject(i) ?: continue
+          val id = o.optString("id", "").trim()
+          val label = o.optString("label", id).trim()
+          val group = o.optString("group", "other").trim()
+          if (id.isNotBlank()) add(DanmakuSourceOption(id = id, label = label, group = group))
+        }
+      }
+    val enabledArr = root.optJSONArray("enabled_sources") ?: JSONArray()
+    val enabledList =
+      buildList {
+        for (i in 0 until enabledArr.length()) {
+          val id = enabledArr.optString(i, "").trim()
+          if (id.isNotBlank()) add(id)
+        }
+      }
+    return DanmakuSourceConfig(
+      availableSources = available,
+      enabledSources = enabledList,
+      mergeEnabled = root.optBoolean("merge_enabled", false),
+      mergePairs = root.optString("merge_pairs", ""),
+    )
   }
 
   suspend fun searchAnimes(

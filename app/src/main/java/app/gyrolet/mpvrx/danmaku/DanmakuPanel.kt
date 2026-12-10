@@ -27,6 +27,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -54,6 +55,7 @@ import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
 import app.gyrolet.mpvrx.ui.theme.rememberConnectedShape
 import app.gyrolet.mpvrx.ui.theme.spacing
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
@@ -96,6 +98,27 @@ fun DanmakuPanel(
   var episodeResults by remember { mutableStateOf<List<DanmakuEpisodeCandidate>>(emptyList()) }
   var applyToFolder by remember { mutableStateOf(true) }
 
+  var sourcesExpanded by remember { mutableStateOf(false) }
+  var sourceConfig by remember { mutableStateOf<DanmakuSourceConfig?>(null) }
+  var selectedSources by remember { mutableStateOf<List<String>>(emptyList()) }
+  var loadingSources by remember { mutableStateOf(false) }
+  var savingSources by remember { mutableStateOf(false) }
+  var sourceStatusMsg by remember { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(serverUrl) {
+    loadingSources = true
+    sourceStatusMsg = null
+    DanmakuManager
+      .fetchSourceConfig(serverUrl)
+      .onSuccess { cfg ->
+        sourceConfig = cfg
+        selectedSources = cfg.enabledSources
+      }.onFailure { err ->
+        sourceStatusMsg = err.message
+      }
+    loadingSources = false
+  }
+
   var fontListVersion by remember { mutableIntStateOf(0) }
   var fontImportMessage by remember { mutableStateOf<String?>(null) }
   val fontOptions = remember(context, fontListVersion) { DanmakuFonts.listAvailableOptions(context) }
@@ -134,7 +157,7 @@ fun DanmakuPanel(
     ) {
       // Card 0: Master switch + live status + reload
       Card(
-        shape = rememberConnectedShape(0, 5, ConnectedLayout.Vertical),
+        shape = rememberConnectedShape(0, 6, ConnectedLayout.Vertical),
         colors = panelCardsColors(),
       ) {
         Column(
@@ -188,7 +211,7 @@ fun DanmakuPanel(
 
       // Card 1: Standardized Metadata & Manual Anime Matcher (hash-free, local + Jellyfin)
       Card(
-        shape = rememberConnectedShape(1, 5, ConnectedLayout.Vertical),
+        shape = rememberConnectedShape(1, 6, ConnectedLayout.Vertical),
         colors = panelCardsColors(),
       ) {
         Column(
@@ -434,9 +457,174 @@ fun DanmakuPanel(
         }
       }
 
-      // Card 2: Real-time Visual & Motion Sliders (0ms instant response)
+      // Card 2: Danmaku Sources & Multi-Source Merge
       Card(
-        shape = rememberConnectedShape(2, 5, ConnectedLayout.Vertical),
+        shape = rememberConnectedShape(2, 6, ConnectedLayout.Vertical),
+        colors = panelCardsColors(),
+      ) {
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.medium),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "弹幕源配置",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Medium,
+              )
+              val srcSummary =
+                when {
+                  loadingSources -> "正在读取服务器弹幕源…"
+                  sourceConfig != null -> {
+                    val modeText = if (selectedSources.size > 1) "自动合并" else "单源模式"
+                    "已选 ${selectedSources.size} 个源 · $modeText"
+                  }
+                  !sourceStatusMsg.isNullOrBlank() -> sourceStatusMsg!!
+                  else -> "点此展开选择弹幕源"
+                }
+              Text(
+                text = srcSummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            TextButton(
+              onClick = { sourcesExpanded = !sourcesExpanded },
+              enabled = enabled,
+            ) {
+              Text(if (sourcesExpanded) "收起" else "选择源")
+            }
+          }
+
+          if (sourcesExpanded) {
+            HorizontalDivider()
+            val cfg = sourceConfig
+            if (cfg == null) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = sourceStatusMsg ?: "未能读取服务器弹幕源列表",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.error,
+                  modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                  onClick = {
+                    scope.launch {
+                      loadingSources = true
+                      sourceStatusMsg = null
+                      DanmakuManager
+                        .fetchSourceConfig(serverUrl)
+                        .onSuccess { loaded ->
+                          sourceConfig = loaded
+                          selectedSources = loaded.enabledSources
+                        }.onFailure { err ->
+                          sourceStatusMsg = err.message
+                        }
+                      loadingSources = false
+                    }
+                  },
+                ) {
+                  Text("重试")
+                }
+              }
+            } else {
+              Text(
+                text = "多选时自动合并去重，单选时仅拉取该源",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                cfg.availableSources.forEach { src ->
+                  val isSelected = src.id in selectedSources
+                  FilterChip(
+                    selected = isSelected,
+                    onClick = {
+                      selectedSources =
+                        if (isSelected) {
+                          if (selectedSources.size > 1) selectedSources - src.id else selectedSources
+                        } else {
+                          val nextSet = (selectedSources + src.id).toSet()
+                          cfg.availableSources.map { it.id }.filter { it in nextSet }
+                        }
+                    },
+                    enabled = enabled && !savingSources,
+                    label = {
+                      Text(
+                        text = src.label,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    },
+                  )
+                }
+              }
+              if (!sourceStatusMsg.isNullOrBlank()) {
+                Text(
+                  text = sourceStatusMsg!!,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              }
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+              ) {
+                OutlinedButton(
+                  onClick = {
+                    selectedSources = listOf("bilibili", "bahamut", "dandan", "animeko", "tencent", "iqiyi", "youku", "douban", "renren", "360")
+                  },
+                  enabled = enabled && !savingSources,
+                ) {
+                  Text("推荐组合")
+                }
+                Button(
+                  onClick = {
+                    scope.launch {
+                      savingSources = true
+                      sourceStatusMsg = "正在保存并热重载弹幕源…"
+                      DanmakuManager
+                        .saveSourceConfig(selectedSources, selectedSources.size > 1, serverUrl)
+                        .onSuccess { updated ->
+                          sourceConfig = updated
+                          selectedSources = updated.enabledSources
+                          // Wait briefly for danmu-api .env hot-reload before refreshing current episode
+                          delay(1200)
+                          DanmakuManager.reload(serverUrl, forceRefresh = true)
+                          sourceStatusMsg = "已保存并重载弹幕（${updated.enabledSources.size} 个源）"
+                        }.onFailure { err ->
+                          sourceStatusMsg = "保存失败：${err.message}"
+                        }
+                      savingSources = false
+                    }
+                  },
+                  enabled = enabled && !savingSources && selectedSources.isNotEmpty(),
+                ) {
+                  Text(if (savingSources) "应用中…" else "保存并重载")
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Card 3: Real-time Visual & Motion Sliders (0ms instant response)
+      Card(
+        shape = rememberConnectedShape(3, 6, ConnectedLayout.Vertical),
         colors = panelCardsColors(),
       ) {
         Column(
@@ -532,9 +720,9 @@ fun DanmakuPanel(
         }
       }
 
-      // Card 3: Font picker + Filters & Typography toggles
+      // Card 4: Font picker + Filters & Typography toggles
       Card(
-        shape = rememberConnectedShape(3, 5, ConnectedLayout.Vertical),
+        shape = rememberConnectedShape(4, 6, ConnectedLayout.Vertical),
         colors = panelCardsColors(),
       ) {
         Column(
@@ -592,9 +780,9 @@ fun DanmakuPanel(
         }
       }
 
-      // Card 4: Custom server URL + Reset defaults
+      // Card 5: Custom server URL + Reset defaults
       Card(
-        shape = rememberConnectedShape(4, 5, ConnectedLayout.Vertical),
+        shape = rememberConnectedShape(5, 6, ConnectedLayout.Vertical),
         colors = panelCardsColors(),
       ) {
         Column(
