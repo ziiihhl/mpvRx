@@ -24,6 +24,7 @@ class DanmakuPreferences(
   val blockTop = preferenceStore.getBoolean("danmaku_block_top", false)
   val blockBottom = preferenceStore.getBoolean("danmaku_block_bottom", false)
   val blockColor = preferenceStore.getBoolean("danmaku_block_color", false)
+  val aiAssistEnabled = preferenceStore.getBoolean("danmaku_ai_assist_enabled", true)
 
   fun resetVisualDefaults() {
     fontFamily.delete()

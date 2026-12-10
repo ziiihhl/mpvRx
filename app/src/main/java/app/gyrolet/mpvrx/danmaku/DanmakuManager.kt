@@ -11,6 +11,8 @@ import app.gyrolet.mpvrx.data.jellyfin.JellyfinClient
 import app.gyrolet.mpvrx.database.dao.JellyfinServerDao
 import app.gyrolet.mpvrx.database.entities.JellyfinServerEntity
 import app.gyrolet.mpvrx.network.SharedHttpClient
+import app.gyrolet.mpvrx.preferences.DanmakuPreferences
+import app.gyrolet.mpvrx.repository.ai.AiService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,6 +48,7 @@ sealed interface DanmakuLoadState {
 
   data class Loading(
     val itemId: String,
+    val message: String = "正在拉取弹幕…",
   ) : DanmakuLoadState
 
   data class Loaded(
@@ -76,6 +79,11 @@ data class JellyfinStreamRef(
 private data class GatewayEndpoint(
   val baseUrl: String,
   val apiKey: String,
+)
+
+private data class CommentsFetchOutcome(
+  val loaded: Boolean,
+  val errorMessage: String? = null,
 )
 
 object DanmakuManager {
@@ -244,6 +252,30 @@ object DanmakuManager {
     startResolveAndFetch(rawPath, activeDisplayTitle, serverOverride, forceRefresh = forceRefresh)
   }
 
+  fun triggerAiMatch(serverOverride: String) {
+    val rawPath = activeRawPath ?: return
+    val baseMeta = _activeMetadata.value ?: DanmakuMetadataParser.parse(rawPath, activeDisplayTitle)
+    activeServerOverride = serverOverride
+    fetchJob?.cancel()
+    fetchJob =
+      scope.launch {
+        val ep = resolveGatewayEndpoint(activeRef, serverOverride)
+        if (ep == null) {
+          _state.value = DanmakuLoadState.Error(baseMeta.mediaKey, "请先登录 Jellyfin 服务器以授权弹幕中转")
+          return@launch
+        }
+        val aiService = runCatching { GlobalContext.getOrNull()?.get<AiService>() }.getOrNull()
+        if (aiService == null || !aiService.isConfiguredForAssistant()) {
+          _state.value = DanmakuLoadState.Error(baseMeta.mediaKey, "请先在设置 → AI 集成中启用并配置 API 与模型")
+          return@launch
+        }
+        val matched = tryAiAssistedMatch(rawPath, activeDisplayTitle, baseMeta, ep, aiService)
+        if (!matched) {
+          _state.value = DanmakuLoadState.Empty(baseMeta.mediaKey, _activeMetadata.value?.title ?: baseMeta.title)
+        }
+      }
+  }
+
   fun clear() {
     fetchJob?.cancel()
     fetchJob = null
@@ -356,10 +388,6 @@ object DanmakuManager {
       }
     }
 
-  /**
-   * User manually selects an anime + episode: auto-generates and persists standardized
-   * DanmakuMetadata (and optionally a folder-level rule so sibling episodes auto-match).
-   */
   fun applyManualMatch(
     anime: DanmakuAnimeCandidate,
     episode: DanmakuEpisodeCandidate,
@@ -392,6 +420,7 @@ object DanmakuManager {
           ),
         manualOverride = true,
         inheritedFromFolder = false,
+        aiMatched = false,
         updatedAt = System.currentTimeMillis() / 1000L,
       )
 
@@ -422,7 +451,7 @@ object DanmakuManager {
             _state.value = DanmakuLoadState.Error(newMeta.mediaKey, "请先在 Jellyfin 页登录服务器以授权弹幕中转")
             return@launch
           }
-          fetchByMetadataInternal(newMeta, ep, forceRefresh = true)
+          fetchByMetadataInternal(newMeta, ep, forceRefresh = true, emitFinalState = true)
         }
     }
   }
@@ -439,6 +468,11 @@ object DanmakuManager {
     }
   }
 
+  private fun isAiAssistAllowed(): Boolean {
+    val prefs = runCatching { GlobalContext.getOrNull()?.get<DanmakuPreferences>() }.getOrNull()
+    return prefs?.aiAssistEnabled?.get() ?: true
+  }
+
   private fun startResolveAndFetch(
     rawPath: String,
     displayTitle: String?,
@@ -452,7 +486,11 @@ object DanmakuManager {
     fetchJob =
       scope.launch {
         val parsed = DanmakuMetadataParser.parse(rawPath, displayTitle)
-        val storedItem = metadataStore.getItem(mediaKey)
+        // Self-heal any corrupted cached metadata whose title was an opaque Base64/token string
+        val storedItem =
+          metadataStore.getItem(mediaKey)?.takeUnless {
+            !it.manualOverride && DanmakuMetadataParser.looksLikeOpaqueToken(it.title)
+          }
 
         // Priority 1: Explicit user manual override for this exact video
         if (storedItem != null && storedItem.manualOverride) {
@@ -462,7 +500,7 @@ object DanmakuManager {
             _state.value = DanmakuLoadState.Error(mediaKey, "请先登录 Jellyfin 服务器以授权弹幕中转")
             return@launch
           }
-          fetchByMetadataInternal(storedItem, ep, forceRefresh = forceRefresh)
+          fetchByMetadataInternal(storedItem, ep, forceRefresh = forceRefresh, emitFinalState = true)
           return@launch
         }
 
@@ -493,11 +531,14 @@ object DanmakuManager {
             _state.value = DanmakuLoadState.Error(mediaKey, "请先登录 Jellyfin 服务器以授权弹幕中转")
             return@launch
           }
-          fetchByMetadataInternal(inheritedMeta, ep, forceRefresh = forceRefresh)
+          val outcome = fetchByMetadataInternal(inheritedMeta, ep, forceRefresh = forceRefresh, emitFinalState = false)
+          if (!outcome.loaded) {
+            handleMissWithOptionalAi(rawPath, displayTitle, inheritedMeta, ep, outcome)
+          }
           return@launch
         }
 
-        // Priority 3: Jellyfin stream (direct URL, persisted mapping, or legacy history reverse lookup)
+        // Priority 3: Jellyfin stream (direct URL, persisted mapping, or decoded space-guard / Resume reverse lookup)
         var jfRef = parseJellyfinStream(rawPath)
         if (jfRef == null && (rawPath.startsWith("http://", ignoreCase = true) || rawPath.startsWith("https://", ignoreCase = true))) {
           jfRef = resolveFromSavedJellyfinServers(rawPath)
@@ -510,10 +551,19 @@ object DanmakuManager {
           val jfMeta =
             (storedItem ?: parsed).copy(
               sourceType = DanmakuMetadata.SOURCE_JELLYFIN,
+              title = if (DanmakuMetadataParser.looksLikeOpaqueToken(storedItem?.title.orEmpty())) parsed.title else (storedItem?.title ?: parsed.title),
               ids = (storedItem?.ids ?: DanmakuMetadataIds()).copy(jellyfinItemId = jfRef.itemId),
             )
           _activeMetadata.value = jfMeta
-          fetchByJellyfinInternal(jfRef, jfMeta, serverOverride, forceRefresh = forceRefresh)
+          val outcome = fetchByJellyfinInternal(jfRef, jfMeta, serverOverride, forceRefresh = forceRefresh, emitFinalState = false)
+          if (!outcome.loaded) {
+            val ep = resolveGatewayEndpoint(jfRef, serverOverride)
+            if (ep != null) {
+              handleMissWithOptionalAi(rawPath, displayTitle, jfMeta, ep, outcome)
+            } else {
+              emitFallbackMiss(jfRef.itemId, jfMeta.title, outcome)
+            }
+          }
           return@launch
         }
 
@@ -532,8 +582,167 @@ object DanmakuManager {
           _state.value = DanmakuLoadState.Error(mediaKey, "请先登录 Jellyfin 服务器以授权弹幕中转")
           return@launch
         }
-        fetchByMetadataInternal(autoMeta, ep, forceRefresh = forceRefresh)
+        val outcome = fetchByMetadataInternal(autoMeta, ep, forceRefresh = forceRefresh, emitFinalState = false)
+        if (!outcome.loaded) {
+          handleMissWithOptionalAi(rawPath, displayTitle, autoMeta, ep, outcome)
+        }
       }
+  }
+
+  private suspend fun handleMissWithOptionalAi(
+    rawPath: String,
+    displayTitle: String?,
+    meta: DanmakuMetadata,
+    endpoint: GatewayEndpoint,
+    outcome: CommentsFetchOutcome,
+  ) {
+    if (outcome.errorMessage != null) {
+      _state.value = DanmakuLoadState.Error(meta.mediaKey, outcome.errorMessage)
+      return
+    }
+    if (isAiAssistAllowed()) {
+      val aiService = runCatching { GlobalContext.getOrNull()?.get<AiService>() }.getOrNull()
+      if (aiService != null && aiService.isConfiguredForAssistant()) {
+        val aiOk = tryAiAssistedMatch(rawPath, displayTitle, meta, endpoint, aiService)
+        if (aiOk) return
+      }
+    }
+    emitFallbackMiss(meta.mediaKey, _activeMetadata.value?.title ?: meta.title, outcome)
+  }
+
+  private fun emitFallbackMiss(
+    itemKey: String,
+    title: String,
+    outcome: CommentsFetchOutcome,
+  ) {
+    if (outcome.errorMessage != null) {
+      _state.value = DanmakuLoadState.Error(itemKey, outcome.errorMessage)
+    } else {
+      _state.value = DanmakuLoadState.Empty(itemKey, title)
+    }
+  }
+
+  /**
+   * Sends episode naming context to mpvRx's built-in AiService, receives normalized anime metadata,
+   * and automatically queries the danmaku gateway with the AI-resolved title(s) & episode.
+   */
+  private suspend fun tryAiAssistedMatch(
+    rawPath: String,
+    displayTitle: String?,
+    currentMeta: DanmakuMetadata,
+    endpoint: GatewayEndpoint,
+    aiService: AiService,
+  ): Boolean {
+    _state.value = DanmakuLoadState.Loading(currentMeta.mediaKey, "自动匹配无结果，正在调用 AI 辅助识别…")
+
+    val decodedFileName = extractDecodedFileName(rawPath)
+    val contextObj =
+      JSONObject().apply {
+        put("decoded_filename", decodedFileName)
+        if (!displayTitle.isNullOrBlank()) put("display_title", displayTitle)
+        if (!currentMeta.folderKey.isNullOrBlank()) {
+          put("parent_folder", currentMeta.folderKey.substringAfterLast('/'))
+        }
+        put("parsed_title", currentMeta.title)
+        put("parsed_season", currentMeta.season)
+        put("parsed_episode", currentMeta.effectiveEpisode)
+        if (currentMeta.year.isNotBlank()) put("parsed_year", currentMeta.year)
+        put("parsed_is_movie", currentMeta.isMovie)
+      }
+
+    val instruction =
+      """
+      你是动画/影视弹幕匹配助手。根据提供的剧集文件名、文件夹名或标题信息，识别出对应的准确作品元数据，用于匹配弹弹play/B站弹幕库。
+      必须严格只输出一个 JSON 对象（不要输出任何解释或 Markdown）：
+      {
+        "title": "最常用的简体中文正式译名（不含第X季后缀，尽量与B站/弹弹play一致）",
+        "original_title": "日文或英文原名（未知留空）",
+        "alt_titles": ["常见中文别名或含季数名称，最多2个"],
+        "season": 1,
+        "episode": 1,
+        "year": "首播年份4位数字，未知留空",
+        "is_movie": false
+      }
+      规则：
+      1. 如果是剧场版/电影，is_movie 设为 true，episode 设为 1。
+      2. 如果无法识别出有效作品名，title 返回空字符串 ""。
+      """.trimIndent()
+
+    val aiText =
+      aiService
+        .generateStructuredJson(instruction = instruction, userInput = contextObj.toString(), maxTokens = 400)
+        .getOrElse { err ->
+          Log.w(TAG, "AI danmaku match failed: ${err.message}")
+          return false
+        }
+
+    val aiJson =
+      runCatching {
+        val start = aiText.indexOf('{')
+        val end = aiText.lastIndexOf('}')
+        if (start >= 0 && end > start) JSONObject(aiText.substring(start, end + 1)) else JSONObject(aiText)
+      }.getOrNull() ?: return false
+
+    val aiTitle = aiJson.optString("title", "").trim()
+    val aiOrig = aiJson.optString("original_title", "").trim()
+    val aiYear = aiJson.optString("year", "").trim().take(4)
+    val aiSeason = aiJson.optInt("season", currentMeta.season).coerceAtLeast(1)
+    val aiEpisode = aiJson.optInt("episode", currentMeta.effectiveEpisode).coerceAtLeast(1)
+    val aiIsMovie = aiJson.optBoolean("is_movie", currentMeta.isMovie)
+
+    val altTitles = mutableListOf<String>()
+    val altArr = aiJson.optJSONArray("alt_titles")
+    if (altArr != null) {
+      for (i in 0 until altArr.length()) {
+        val t = altArr.optString(i, "").trim()
+        if (t.isNotBlank()) altTitles.add(t)
+      }
+    }
+
+    val candidateTitles =
+      listOf(aiTitle, *altTitles.toTypedArray(), aiOrig)
+        .map { it.trim() }
+        .filter { it.isNotBlank() }
+        .distinct()
+        .take(3)
+    if (candidateTitles.isEmpty()) return false
+
+    for (candTitle in candidateTitles) {
+      _state.value = DanmakuLoadState.Loading(currentMeta.mediaKey, "AI 识别为「$candTitle」，正在拉取弹幕…")
+      val aiMeta =
+        currentMeta.copy(
+          title = candTitle,
+          originalTitle = aiOrig.ifBlank { currentMeta.originalTitle },
+          season = aiSeason,
+          episode = aiEpisode,
+          year = aiYear.ifBlank { currentMeta.year },
+          isMovie = aiIsMovie,
+          episodeOffset = 0,
+          ids = currentMeta.ids.copy(dandanAnimeId = null, dandanEpisodeId = null),
+          manualOverride = false,
+          aiMatched = true,
+          updatedAt = System.currentTimeMillis() / 1000L,
+        )
+      val outcome = fetchByMetadataInternal(aiMeta, endpoint, forceRefresh = false, emitFinalState = false)
+      if (outcome.loaded) {
+        return true
+      }
+    }
+
+    // Update activeMetadata with AI's best guess so the user sees it pre-filled in the manual picker
+    val bestAiMeta =
+      currentMeta.copy(
+        title = candidateTitles.first(),
+        originalTitle = aiOrig.ifBlank { currentMeta.originalTitle },
+        season = aiSeason,
+        episode = aiEpisode,
+        year = aiYear.ifBlank { currentMeta.year },
+        isMovie = aiIsMovie,
+        aiMatched = true,
+        updatedAt = System.currentTimeMillis() / 1000L,
+      )
+    _activeMetadata.value = bestAiMeta
+    return false
   }
 
   private suspend fun resolveGatewayEndpoint(
@@ -609,7 +818,7 @@ object DanmakuManager {
         }
       }
 
-      if (baseName.isNotEmpty()) {
+      if (baseName.isNotEmpty() && !DanmakuMetadataParser.looksLikeOpaqueToken(baseName)) {
         val searchTerm = URLEncoder.encode(if (parsedSeries.isNotEmpty()) parsedSeries else baseName, "UTF-8")
         val searchUrl =
           "$origin/Users/${server.userId}/Items?Recursive=true&IncludeItemTypes=Movie,Episode&SearchTerm=$searchTerm&Fields=MediaSources,Path&Limit=25"
@@ -698,6 +907,7 @@ object DanmakuManager {
 
   private fun extractDecodedFileName(rawUrl: String): String {
     if (rawUrl.isBlank()) return ""
+    DanmakuMetadataParser.decodeSpaceGuardMediaFileName(rawUrl)?.let { return it }
     val lastSeg =
       runCatching { Uri.parse(rawUrl).lastPathSegment }.getOrNull()
         ?: rawUrl.substringBefore('?').substringAfterLast('/')
@@ -721,7 +931,8 @@ object DanmakuManager {
     meta: DanmakuMetadata,
     serverOverride: String,
     forceRefresh: Boolean,
-  ) {
+    emitFinalState: Boolean,
+  ): CommentsFetchOutcome =
     try {
       val url = buildJellyfinCommentsUrl(ref, serverOverride, forceRefresh)
       val request =
@@ -731,18 +942,20 @@ object DanmakuManager {
           .header("User-Agent", "mpvRx-Danmaku/1.0")
           .header("Accept", "application/json")
           .build()
-      executeCommentsRequest(request, ref.itemId, meta)
+      executeCommentsRequest(request, ref.itemId, meta, emitFinalState)
     } catch (e: Exception) {
       Log.w(TAG, "Failed to load Jellyfin danmaku for ${ref.itemId}", e)
-      _state.value = DanmakuLoadState.Error(ref.itemId, e.message ?: "网络错误")
+      val msg = e.message ?: "网络错误"
+      if (emitFinalState) _state.value = DanmakuLoadState.Error(ref.itemId, msg)
+      CommentsFetchOutcome(loaded = false, errorMessage = msg)
     }
-  }
 
   private fun fetchByMetadataInternal(
     meta: DanmakuMetadata,
     endpoint: GatewayEndpoint,
     forceRefresh: Boolean,
-  ) {
+    emitFinalState: Boolean,
+  ): CommentsFetchOutcome =
     try {
       val encodedKey = URLEncoder.encode(endpoint.apiKey, "UTF-8")
       val url = "${endpoint.baseUrl}/match/comments.json?api_key=$encodedKey"
@@ -758,29 +971,32 @@ object DanmakuManager {
           .header("User-Agent", "mpvRx-Danmaku/1.0")
           .header("Accept", "application/json")
           .build()
-      executeCommentsRequest(request, meta.mediaKey, meta)
+      executeCommentsRequest(request, meta.mediaKey, meta, emitFinalState)
     } catch (e: Exception) {
       Log.w(TAG, "Failed to match danmaku by metadata for ${meta.title}", e)
-      _state.value = DanmakuLoadState.Error(meta.mediaKey, e.message ?: "网络错误")
+      val msg = e.message ?: "网络错误"
+      if (emitFinalState) _state.value = DanmakuLoadState.Error(meta.mediaKey, msg)
+      CommentsFetchOutcome(loaded = false, errorMessage = msg)
     }
-  }
 
   private fun executeCommentsRequest(
     request: Request,
     itemKey: String,
     meta: DanmakuMetadata,
-  ) {
+    emitFinalState: Boolean,
+  ): CommentsFetchOutcome {
     client.newCall(request).execute().use { resp ->
       val bodyStr = resp.body.string()
       if (!resp.isSuccessful) {
-        val errMsg = runCatching { JSONObject(bodyStr).optString("error", "") }.getOrDefault("")
-        _state.value = DanmakuLoadState.Error(itemKey, errMsg.ifBlank { "HTTP ${resp.code}" })
-        return
+        val errMsg = runCatching { JSONObject(bodyStr).optString("error", "") }.getOrDefault("").ifBlank { "HTTP ${resp.code}" }
+        if (emitFinalState) _state.value = DanmakuLoadState.Error(itemKey, errMsg)
+        return CommentsFetchOutcome(loaded = false, errorMessage = errMsg)
       }
       val root = JSONObject(bodyStr)
       if (!root.optBoolean("ok", false)) {
-        _state.value = DanmakuLoadState.Error(itemKey, root.optString("error", "加载失败"))
-        return
+        val errMsg = root.optString("error", "加载失败")
+        if (emitFinalState) _state.value = DanmakuLoadState.Error(itemKey, errMsg)
+        return CommentsFetchOutcome(loaded = false, errorMessage = errMsg)
       }
       val title = root.optString("title", meta.title)
       val episode = root.optString("episode", meta.effectiveEpisode.toString())
@@ -798,13 +1014,12 @@ object DanmakuManager {
             ),
           updatedAt = System.currentTimeMillis() / 1000L,
         )
-      _activeMetadata.value = enrichedMeta
-      metadataStore.putItem(enrichedMeta)
 
       val arr = root.optJSONArray("comments")
       if (arr == null || arr.length() == 0) {
-        _state.value = DanmakuLoadState.Empty(itemKey, enrichedMeta.title)
-        return
+        _activeMetadata.value = enrichedMeta
+        if (emitFinalState) _state.value = DanmakuLoadState.Empty(itemKey, enrichedMeta.title)
+        return CommentsFetchOutcome(loaded = false)
       }
       val list = ArrayList<DanmakuComment>(arr.length())
       for (i in 0 until arr.length()) {
@@ -819,17 +1034,22 @@ object DanmakuManager {
       }
       list.sortBy { it.timeSec }
       if (list.isEmpty()) {
-        _state.value = DanmakuLoadState.Empty(itemKey, enrichedMeta.title)
-      } else {
-        _state.value =
-          DanmakuLoadState.Loaded(
-            itemId = itemKey,
-            title = title,
-            episode = episode,
-            source = source,
-            comments = list,
-          )
+        _activeMetadata.value = enrichedMeta
+        if (emitFinalState) _state.value = DanmakuLoadState.Empty(itemKey, enrichedMeta.title)
+        return CommentsFetchOutcome(loaded = false)
       }
+
+      _activeMetadata.value = enrichedMeta
+      metadataStore.putItem(enrichedMeta)
+      _state.value =
+        DanmakuLoadState.Loaded(
+          itemId = itemKey,
+          title = title,
+          episode = episode,
+          source = source,
+          comments = list,
+        )
+      return CommentsFetchOutcome(loaded = true)
     }
   }
 }

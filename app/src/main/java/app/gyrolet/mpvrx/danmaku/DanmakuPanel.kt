@@ -81,6 +81,7 @@ fun DanmakuPanel(
   val blockTop by prefs.blockTop.collectAsState()
   val blockBottom by prefs.blockBottom.collectAsState()
   val blockColor by prefs.blockColor.collectAsState()
+  val aiAssistEnabled by prefs.aiAssistEnabled.collectAsState()
 
   val loadState by DanmakuManager.state.collectAsState()
   val activeMeta by DanmakuManager.activeMetadata.collectAsState()
@@ -154,7 +155,7 @@ fun DanmakuPanel(
               val statusText =
                 when (val st = loadState) {
                   DanmakuLoadState.Idle -> "支持 Jellyfin、播放记录与本地视频自动匹配"
-                  is DanmakuLoadState.Loading -> "正在拉取弹幕…"
+                  is DanmakuLoadState.Loading -> st.message
                   is DanmakuLoadState.Loaded -> {
                     val ep = if (st.episode.isNotBlank()) " #${st.episode}" else ""
                     val src = if (st.source.isNotBlank()) " · ${st.source}" else ""
@@ -210,6 +211,7 @@ fun DanmakuPanel(
                     when {
                       m.manualOverride -> "手动指定"
                       m.inheritedFromFolder -> "目录继承"
+                      m.aiMatched -> "AI 辅助识别"
                       m.sourceType == DanmakuMetadata.SOURCE_JELLYFIN -> "Jellyfin"
                       else -> "本地自动解析"
                     }
@@ -225,20 +227,32 @@ fun DanmakuPanel(
                 overflow = TextOverflow.Ellipsis,
               )
             }
-            TextButton(
-              onClick = {
-                matcherExpanded = !matcherExpanded
-                if (matcherExpanded && searchQuery.isBlank()) {
-                  searchQuery = activeMeta?.title.orEmpty()
-                }
-              },
-              enabled = enabled,
-            ) {
-              Text(if (matcherExpanded) "收起" else "指定番剧")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              TextButton(
+                onClick = { DanmakuManager.triggerAiMatch(serverUrl) },
+                enabled = enabled && loadState !is DanmakuLoadState.Loading,
+              ) {
+                Text("AI 识别")
+              }
+              TextButton(
+                onClick = {
+                  matcherExpanded = !matcherExpanded
+                  if (matcherExpanded && searchQuery.isBlank()) {
+                    searchQuery = activeMeta?.title.orEmpty()
+                  }
+                },
+                enabled = enabled,
+              ) {
+                Text(if (matcherExpanded) "收起" else "指定番剧")
+              }
             }
           }
 
-          if (activeMeta?.manualOverride == true || activeMeta?.inheritedFromFolder == true) {
+          DanmakuToggleRow("无结果时自动启用 AI 辅助匹配", aiAssistEnabled, enabled) {
+            prefs.aiAssistEnabled.set(it)
+          }
+
+          if (activeMeta?.manualOverride == true || activeMeta?.inheritedFromFolder == true || activeMeta?.aiMatched == true) {
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.End,

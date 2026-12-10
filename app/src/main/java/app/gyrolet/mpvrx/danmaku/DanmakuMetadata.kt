@@ -5,7 +5,9 @@
 package app.gyrolet.mpvrx.danmaku
 
 import android.net.Uri
+import android.util.Base64
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.URLDecoder
@@ -57,6 +59,7 @@ data class DanmakuMetadata(
   val ids: DanmakuMetadataIds = DanmakuMetadataIds(),
   val manualOverride: Boolean = false,
   val inheritedFromFolder: Boolean = false,
+  val aiMatched: Boolean = false,
   val updatedAt: Long = System.currentTimeMillis() / 1000L,
 ) {
   val effectiveEpisode: Int
@@ -78,6 +81,7 @@ data class DanmakuMetadata(
       put("ids", ids.toJson())
       put("manual_override", manualOverride)
       put("inherited_from_folder", inheritedFromFolder)
+      put("ai_matched", aiMatched)
       put("updated_at", updatedAt)
     }
 
@@ -107,6 +111,7 @@ data class DanmakuMetadata(
         ids = DanmakuMetadataIds.fromJson(obj.optJSONObject("ids")),
         manualOverride = obj.optBoolean("manual_override", false),
         inheritedFromFolder = obj.optBoolean("inherited_from_folder", false),
+        aiMatched = obj.optBoolean("ai_matched", false),
         updatedAt = obj.optLong("updated_at", 0L),
       )
     }
@@ -238,9 +243,50 @@ internal object DanmakuMetadataParser {
 
   fun normalizeMediaKey(rawPath: String): String = rawPath.trim()
 
+  /**
+   * Decodes signed space-guard gateway URLs such as:
+   * `https://.../space-guard/media/<base64url(["objects/sha256/...", "黑色五叶草 S01E39.mkv"])>.<sig>`
+   * so we recover the real filename without any network call or file hash.
+   */
+  fun decodeSpaceGuardMediaFileName(rawUrl: String): String? {
+    val trimmed = rawUrl.trim()
+    if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
+      return null
+    }
+    val lastSeg =
+      runCatching { Uri.parse(trimmed).lastPathSegment }.getOrNull()
+        ?: trimmed.substringBefore('?').substringBefore('#').substringAfterLast('/')
+    if (lastSeg.isBlank()) return null
+    val payload = lastSeg.substringBefore('.')
+    if (payload.length < 16 || !payload.startsWith("WyJ")) return null
+    return runCatching {
+      val decodedBytes = Base64.decode(payload, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+      val decodedStr = String(decodedBytes, Charsets.UTF_8).trim()
+      if (!decodedStr.startsWith("[")) return null
+      val arr = JSONArray(decodedStr)
+      if (arr.length() >= 2) {
+        arr.optString(1, "").trim().ifBlank { null }
+      } else {
+        null
+      }
+    }.getOrNull()
+  }
+
+  /** Detects opaque Base64/hex tokens that are not human-readable media titles. */
+  fun looksLikeOpaqueToken(name: String): Boolean {
+    val s = name.trim()
+    if (s.length < 28) return false
+    if (videoExtRegex.containsMatchIn(s)) return false
+    if (s.any { it.isWhitespace() || it.code > 127 }) return false
+    val nonTokenChars = s.count { !(it.isLetterOrDigit() || it == '_' || it == '-' || it == '.') }
+    return nonTokenChars == 0 && s.startsWith("WyJ") || (nonTokenChars == 0 && s.length >= 40 && !s.contains(' '))
+  }
+
   fun extractFolderKey(rawPath: String): String? {
     val trimmed = rawPath.trim()
     if (trimmed.isBlank()) return null
+    // Signed space-guard media URLs share /space-guard/media/ across ALL series, so never bind at that folder level!
+    if (decodeSpaceGuardMediaFileName(trimmed) != null) return null
     if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
       val noQuery = trimmed.substringBefore('?').substringBefore('#')
       val lastSlash = noQuery.lastIndexOf('/')
@@ -264,6 +310,7 @@ internal object DanmakuMetadataParser {
         else -> DanmakuMetadata.SOURCE_LOCAL
       }
 
+    val spaceGuardFileName = decodeSpaceGuardMediaFileName(trimmed)
     val decodedPath = extractDecodedPath(trimmed)
     val pathSegments =
       decodedPath
@@ -275,8 +322,11 @@ internal object DanmakuMetadataParser {
     val rawFileNameFromPath = pathSegments.lastOrNull().orEmpty()
     val rawFileName =
       when {
-        rawFileNameFromPath.isNotBlank() && !rawFileNameFromPath.all { it.isDigit() } -> rawFileNameFromPath
-        !displayTitle.isNullOrBlank() -> displayTitle.trim()
+        !spaceGuardFileName.isNullOrBlank() -> spaceGuardFileName
+        rawFileNameFromPath.isNotBlank() &&
+          !rawFileNameFromPath.all { it.isDigit() } &&
+          !looksLikeOpaqueToken(rawFileNameFromPath) -> rawFileNameFromPath
+        !displayTitle.isNullOrBlank() && !looksLikeOpaqueToken(displayTitle) -> displayTitle.trim()
         else -> rawFileNameFromPath
       }
     val stem = videoExtRegex.replace(rawFileName, "").trim()

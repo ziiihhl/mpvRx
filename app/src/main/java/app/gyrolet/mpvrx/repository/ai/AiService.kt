@@ -191,6 +191,45 @@ class AiService(
       client.generateContent(apiKey, model, instruction, userInput, options).map { it.text }
     }
 
+  fun isConfiguredForAssistant(): Boolean {
+    if (!preferences.enabled.get()) return false
+    val provider = preferences.provider.get()
+    val model = preferences.selectedModelFor(provider).get()
+    val apiKey = getApiKey(provider)
+    return model.isNotBlank() && (apiKey.isNotBlank() || provider == AiProvider.CUSTOM_OPENAI)
+  }
+
+  suspend fun generateStructuredJson(
+    instruction: String,
+    userInput: String,
+    maxTokens: Int = 512,
+  ): Result<String> =
+    withContext(Dispatchers.IO) {
+      if (!preferences.enabled.get()) {
+        return@withContext Result.failure(Exception("请先在设置 → AI 集成中启用并配置 AI"))
+      }
+      val provider = preferences.provider.get()
+      val model = preferences.selectedModelFor(provider).get()
+      val apiKey = getApiKey(provider)
+      if (apiKey.isBlank() && provider != AiProvider.CUSTOM_OPENAI) {
+        return@withContext Result.failure(Exception("未配置 $provider 的 API 密钥"))
+      }
+      if (model.isBlank()) {
+        return@withContext Result.failure(Exception("未选择 AI 模型"))
+      }
+      val client =
+        clients[provider]
+          ?: return@withContext Result.failure(Exception("未知 AI 提供商: $provider"))
+      val options = AiGenerationOptions(maxTokens = maxTokens, temperature = 0.1)
+      client.generateContent(apiKey, model, instruction, userInput, options).map { res ->
+        var text = res.text.replace(Regex("<think>.*?</think>", RegexOption.DOT_MATCHES_ALL), "").trim()
+        if (text.startsWith("```")) {
+          text = text.substringAfter('\n', text).substringBeforeLast("```").trim()
+        }
+        text
+      }
+    }
+
   suspend fun translateRealtimeCues(
     texts: List<String>,
     targetLanguage: String,
