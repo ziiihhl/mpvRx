@@ -4,6 +4,8 @@
 
 package app.gyrolet.mpvrx.danmaku
 
+import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint
 import android.graphics.RectF
@@ -11,6 +13,7 @@ import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -31,9 +34,13 @@ import app.gyrolet.mpvrx.preferences.preference.collectAsState
 import app.gyrolet.mpvrx.ui.player.PlaybackSession
 import org.koin.compose.koinInject
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+private const val MAX_DANMAKU_BITMAP_WIDTH = 4096
+private const val MAX_DANMAKU_BITMAP_HEIGHT = 512
 
 private class ActiveDanmaku(
   val comment: DanmakuComment,
@@ -42,7 +49,19 @@ private class ActiveDanmaku(
   val spawnTimeSec: Double,
   val durationSec: Double,
   val measuredWidthPx: Float,
-)
+  var cachedBitmap: Bitmap? = null,
+  var bitmapPadLeftPx: Float = 0f,
+  var bitmapPadTopPx: Float = 0f,
+  var bitmapStyleGeneration: Int = -1,
+) {
+  fun recycleBitmap() {
+    cachedBitmap?.let { bmp ->
+      if (!bmp.isRecycled) bmp.recycle()
+    }
+    cachedBitmap = null
+    bitmapStyleGeneration = -1
+  }
+}
 
 private class DanmakuRendererState {
   val fillPaint =
@@ -71,10 +90,15 @@ private class DanmakuRendererState {
   var lastMpvPos: Double = Double.NaN
   var clockInitialized: Boolean = false
 
-  // Track last layout metrics to re-measure cleanly on font/bold changes
+  // Track last layout/style metrics so cached bitmaps invalidate only on actual style changes
   var lastFontSizePx: Float = -1f
+  var lastStrokeWidthPx: Float = -1f
+  var lastOpacity: Float = -1f
   var lastTypeface: Typeface? = null
+  var lastBlockColor: Boolean = false
+  var styleGeneration: Int = 0
   var lastVideoRect: RectF = RectF()
+  private val bitmapDrawPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
   fun updateComments(newComments: List<DanmakuComment>) {
     if (comments === newComments) return
@@ -87,15 +111,20 @@ private class DanmakuRendererState {
     strokeWidthPx: Float,
     opacity: Float,
     typeface: Typeface,
+    blockColor: Boolean,
   ) {
-    if (fontSizePx != lastFontSizePx || typeface !== lastTypeface) {
-      fillPaint.textSize = fontSizePx
-      fillPaint.typeface = typeface
-      strokePaint.textSize = fontSizePx
-      strokePaint.typeface = typeface
-      lastFontSizePx = fontSizePx
-      lastTypeface = typeface
-    }
+    val changed =
+      fontSizePx != lastFontSizePx ||
+        strokeWidthPx != lastStrokeWidthPx ||
+        opacity != lastOpacity ||
+        typeface !== lastTypeface ||
+        blockColor != lastBlockColor
+    if (!changed) return
+
+    fillPaint.textSize = fontSizePx
+    fillPaint.typeface = typeface
+    strokePaint.textSize = fontSizePx
+    strokePaint.typeface = typeface
     strokePaint.strokeWidth = strokeWidthPx
     val fillAlpha = (opacity.coerceIn(0.15f, 1f) * 255f).roundToInt()
     val strokeAlpha = (fillAlpha * 0.72f).roundToInt().coerceIn(0, 255)
@@ -109,12 +138,80 @@ private class DanmakuRendererState {
       shadowOffset,
       AndroidColor.argb(shadowAlpha, 0, 0, 0),
     )
+
+    lastFontSizePx = fontSizePx
+    lastStrokeWidthPx = strokeWidthPx
+    lastOpacity = opacity
+    lastTypeface = typeface
+    lastBlockColor = blockColor
+    styleGeneration++
+  }
+
+  fun releaseBitmaps() {
+    for (idx in 0 until activeItems.size) {
+      activeItems[idx].recycleBitmap()
+    }
   }
 
   fun resetAt(videoSec: Double) {
+    releaseBitmaps()
     activeItems.clear()
     recentTextTimes.clear()
     nextIndex = findStartIndex(videoSec)
+  }
+
+  private fun ensureItemBitmap(
+    item: ActiveDanmaku,
+    fontSizePx: Float,
+    fillAlpha: Int,
+    blockColor: Boolean,
+    fontMetrics: Paint.FontMetrics,
+  ): Bitmap? {
+    val existing = item.cachedBitmap
+    if (existing != null && !existing.isRecycled && item.bitmapStyleGeneration == styleGeneration) {
+      return existing
+    }
+    item.recycleBitmap()
+
+    val strokePad = strokePaint.strokeWidth * 0.6f
+    val shadowRadius = max(1.5f, fontSizePx * 0.055f)
+    val shadowOffset = max(1.0f, fontSizePx * 0.032f)
+    val padLeft = ceil(strokePad + shadowRadius + 2f)
+    val padTop = ceil(strokePad + shadowRadius + 2f)
+    val padRight = ceil(strokePad + shadowRadius + shadowOffset + 3f)
+    val padBottom = ceil(strokePad + shadowRadius + shadowOffset + 3f)
+
+    val textHeight = (fontMetrics.descent - fontMetrics.ascent).coerceAtLeast(fontSizePx)
+    val bmpW = ceil(item.measuredWidthPx + padLeft + padRight).toInt()
+    val bmpH = ceil(textHeight + padTop + padBottom).toInt()
+    if (bmpW <= 0 || bmpH <= 0 || bmpW > MAX_DANMAKU_BITMAP_WIDTH || bmpH > MAX_DANMAKU_BITMAP_HEIGHT) {
+      return null
+    }
+
+    return try {
+      val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+      val offscreen = AndroidCanvas(bmp)
+      val baselineY = padTop - fontMetrics.ascent
+      val rgb = if (blockColor) 0xFFFFFF else item.comment.colorRgb
+      fillPaint.color =
+        AndroidColor.argb(
+          fillAlpha,
+          (rgb shr 16) and 0xFF,
+          (rgb shr 8) and 0xFF,
+          rgb and 0xFF,
+        )
+      if (strokePaint.strokeWidth > 0.1f) {
+        offscreen.drawText(item.comment.text, padLeft, baselineY, strokePaint)
+      }
+      offscreen.drawText(item.comment.text, padLeft, baselineY, fillPaint)
+      item.cachedBitmap = bmp
+      item.bitmapPadLeftPx = padLeft
+      item.bitmapPadTopPx = padTop
+      item.bitmapStyleGeneration = styleGeneration
+      bmp
+    } catch (_: OutOfMemoryError) {
+      null
+    }
   }
 
   private fun findStartIndex(targetSec: Double): Int {
@@ -199,11 +296,12 @@ private class DanmakuRendererState {
     if (width <= 10f || height <= 10f) return
 
     val now = smoothVideoSec
-    // Purge expired items
+    // Purge expired items and recycle their cached bitmaps
     var i = activeItems.size - 1
     while (i >= 0) {
       val item = activeItems[i]
       if (now < item.spawnTimeSec - 0.5 || now > item.spawnTimeSec + item.durationSec) {
+        item.recycleBitmap()
         activeItems.removeAt(i)
       }
       i--
@@ -312,20 +410,25 @@ private class DanmakuRendererState {
           yTop = clipRect.top + topPadding + item.lane * lineHeight
         }
 
-        val baselineY = yTop + baselineOffset
-        val rgb = if (blockColor) 0xFFFFFF else item.comment.colorRgb
-        fillPaint.color =
-          AndroidColor.argb(
-            fillAlpha,
-            (rgb shr 16) and 0xFF,
-            (rgb shr 8) and 0xFF,
-            rgb and 0xFF,
-          )
+        val cached = ensureItemBitmap(item, fontSizePx, fillAlpha, blockColor, fontMetrics)
+        if (cached != null) {
+          canvas.drawBitmap(cached, x - item.bitmapPadLeftPx, yTop - item.bitmapPadTopPx, bitmapDrawPaint)
+        } else {
+          val baselineY = yTop + baselineOffset
+          val rgb = if (blockColor) 0xFFFFFF else item.comment.colorRgb
+          fillPaint.color =
+            AndroidColor.argb(
+              fillAlpha,
+              (rgb shr 16) and 0xFF,
+              (rgb shr 8) and 0xFF,
+              rgb and 0xFF,
+            )
 
-        if (strokePaint.strokeWidth > 0.1f) {
-          canvas.drawText(item.comment.text, x, baselineY, strokePaint)
+          if (strokePaint.strokeWidth > 0.1f) {
+            canvas.drawText(item.comment.text, x, baselineY, strokePaint)
+          }
+          canvas.drawText(item.comment.text, x, baselineY, fillPaint)
         }
-        canvas.drawText(item.comment.text, x, baselineY, fillPaint)
       }
     }
 
@@ -460,6 +563,12 @@ fun DanmakuOverlay(
     renderer.updateComments(loadedComments)
   }
 
+  DisposableEffect(renderer) {
+    onDispose {
+      renderer.releaseBitmaps()
+    }
+  }
+
   if (!enabled || loadedComments.isEmpty()) return
 
   val context = LocalContext.current
@@ -501,6 +610,7 @@ fun DanmakuOverlay(
       strokeWidthPx = strokeWidthPx,
       opacity = opacity,
       typeface = activeTypeface,
+      blockColor = blockColor,
     )
     parseVideoRect(videoRectProp, size.width, size.height, renderer.lastVideoRect)
     drawIntoCanvas { composeCanvas ->

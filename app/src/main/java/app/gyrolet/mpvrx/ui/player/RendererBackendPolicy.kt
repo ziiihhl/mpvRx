@@ -33,10 +33,9 @@ internal object RendererBackendPolicy {
   ): String {
     if (!hardwareDecodingEnabled) return "no"
 
-    return if (canUseDirectMediaCodec(usesVulkan, buildSupportsMediaCodecVulkan)) {
-      "mediacodec,mediacodec-copy,no"
-    } else {
-      "mediacodec-copy,no"
-    }
+    // Default to mediacodec-copy (matching NipaPlay / media_kit) to avoid direct zero-copy
+    // SurfaceTexture/AImageReader MediaCodec timestamp stalls and A/V drift on AV1/HEVC.
+    // Users can still switch manually to HW+ (mediacodec) or SW (no) from the decoder sheet.
+    return "mediacodec-copy,no"
   }
 }

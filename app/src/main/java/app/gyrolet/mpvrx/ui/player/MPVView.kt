@@ -887,9 +887,9 @@ class MPVView(
   }
 
   /**
-   * Applies the content FPS once per effective value. Both Surface callbacks and mpv's
-   * container-fps observer converge here, avoiding duplicate vendor display-mode requests.
-   * While motion interpolation runs, the display follows its target instead.
+   * Only requests a Surface frame rate while GPU motion interpolation is actively running.
+   * Normal playback must not call `Surface.setFrameRate(23.976f, FIXED_SOURCE)`, which breaks
+   * EGL VSync pacing on 120Hz LTPO panels and causes severe VO frame drops and A/V drift.
    */
   internal fun updateFrameRate(fps: Double? = null) {
     if (
@@ -901,26 +901,38 @@ class MPVView(
     ) {
       return
     }
+    val surface = renderSurface ?: return
+    if (!surface.isValid) return
+
+    if (!isMotionInterpolationRunning()) {
+      if (lastRequestedFrameRate.isFinite()) {
+        try {
+          surface.setFrameRate(
+            0f,
+            android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+          )
+          lastRequestedFrameRate = Float.NaN
+          Log.d(TAG, "Cleared surface frame-rate vote for normal playback")
+        } catch (e: Exception) {
+          Log.e(TAG, "Failed to clear frame rate on surface", e)
+        }
+      }
+      return
+    }
+
     val content =
       (fps ?: PlaybackSession.getPropertyDouble("container-fps"))
         ?.takeIf { it.isFinite() && it > 0.0 && it <= 1000.0 }
+    val config = MotionInterpolation.config(decoderPreferences)
     val requested =
-      if (isMotionInterpolationRunning()) {
-        val config = MotionInterpolation.config(decoderPreferences)
-        when {
-          // A target at or below the video's rate generates nothing; keep the video's own rate.
-          content != null && MotionInterpolation.mpvTargetFps(config, context) <= content * 1.01 ->
-            content.toFloat()
-          // The target rate, so the display can show every synthesized frame; 0 withdraws the
-          // content-rate vote when the display's rates are unknown.
-          else -> MotionInterpolation.surfaceFrameRate(config, context) ?: 0f
-        }
-      } else {
-        content?.toFloat() ?: return
+      when {
+        // A target at or below the video's rate generates nothing; keep the video's own rate.
+        content != null && MotionInterpolation.mpvTargetFps(config, context) <= content * 1.01 ->
+          content.toFloat()
+        // The target rate, so the display can show every synthesized frame; 0 withdraws the
+        // content-rate vote when the display's rates are unknown.
+        else -> MotionInterpolation.surfaceFrameRate(config, context) ?: 0f
       }
-
-    val surface = renderSurface ?: return
-    if (!surface.isValid) return
 
     if (lastRequestedFrameRate.isFinite() && abs(lastRequestedFrameRate - requested) < 0.01f) return
 
@@ -930,7 +942,7 @@ class MPVView(
         android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
       )
       lastRequestedFrameRate = requested
-      Log.d(TAG, "Requested content frame rate ${"%.3f".format(requested)} Hz")
+      Log.d(TAG, "Requested motion-interpolated frame rate ${"%.3f".format(requested)} Hz")
     } catch (e: Exception) {
       Log.e(TAG, "Failed to set frame rate on surface", e)
     }
