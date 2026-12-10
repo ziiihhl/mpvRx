@@ -282,17 +282,21 @@ private class DanmakuCanvasView(
     if (intPosSec != null && intPosSec >= 0 && intPosSec != lastIntPosSec) {
       val target = intPosSec.toDouble() - offset
       if (!clockInitialized) {
-        smoothVideoSec = target
+        val exactInitSec =
+          PlaybackSession
+            .getPropertyDouble("time-pos")
+            ?.takeIf { it.isFinite() && it >= 0.0 && abs(it - intPosSec.toDouble()) <= 2.5 }
+        smoothVideoSec = (exactInitSec ?: intPosSec.toDouble()) - offset
         lastIntPosSec = intPosSec
         driftRateMultiplier = 1.0
         clockInitialized = true
-        awaitingFirstTransition = true
-        resetAt(max(0.0, target - 1.5))
-        if (paused) {
-          pendingRelayout = true
-          invalidate()
-        } else {
-          invalidate()
+        awaitingFirstTransition = exactInitSec == null
+        // Immediately restore all mid-flight danmaku at their exact in-place screen coordinates
+        // (both when toggling danmaku OFF -> ON while playing and when paused).
+        pendingRelayout = true
+        lastFrameNanos = 0L
+        invalidate()
+        if (!paused) {
           scheduleNextFrame()
         }
       } else {
@@ -302,17 +306,18 @@ private class DanmakuCanvasView(
         val maxNormalJump = max(4, ceil(playbackSpeed * 3.5).toInt())
 
         if (deltaSec < 0 || deltaSec > maxNormalJump || abs(drift) > 2.2) {
-          // Real seek or timeline discontinuity: snap cleanly and re-index
-          smoothVideoSec = target
+          // Real seek or timeline discontinuity: snap cleanly and immediately restore mid-flight danmaku
+          val exactSeekSec =
+            PlaybackSession
+              .getPropertyDouble("time-pos")
+              ?.takeIf { it.isFinite() && it >= 0.0 && abs(it - intPosSec.toDouble()) <= 2.5 }
+          smoothVideoSec = (exactSeekSec ?: intPosSec.toDouble()) - offset
           driftRateMultiplier = 1.0
           awaitingFirstTransition = false
-          resetAt(max(0.0, target - 0.5))
-          if (paused) {
-            pendingRelayout = true
-            invalidate()
-          } else {
-            lastFrameNanos = 0L
-            invalidate()
+          pendingRelayout = true
+          lastFrameNanos = 0L
+          invalidate()
+          if (!paused) {
             scheduleNextFrame()
           }
         } else if (awaitingFirstTransition && deltaSec == 1 && activeItems.isEmpty()) {
@@ -663,6 +668,9 @@ private class DanmakuCanvasView(
           added++
         }
       }
+    }
+    while (idx < comments.size && comments[idx].timeSec <= now) {
+      idx++
     }
     nextIndex = idx
   }
