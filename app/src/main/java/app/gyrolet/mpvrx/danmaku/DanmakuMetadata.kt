@@ -60,6 +60,9 @@ data class DanmakuMetadata(
   val manualOverride: Boolean = false,
   val inheritedFromFolder: Boolean = false,
   val aiMatched: Boolean = false,
+  val autoMatchSkipped: Boolean = false,
+  val skipReason: String = "",
+  val noMatchCached: Boolean = false,
   val updatedAt: Long = System.currentTimeMillis() / 1000L,
 ) {
   val effectiveEpisode: Int
@@ -82,6 +85,9 @@ data class DanmakuMetadata(
       put("manual_override", manualOverride)
       put("inherited_from_folder", inheritedFromFolder)
       put("ai_matched", aiMatched)
+      if (autoMatchSkipped) put("auto_match_skipped", true)
+      if (skipReason.isNotBlank()) put("skip_reason", skipReason)
+      if (noMatchCached) put("no_match_cached", true)
       put("updated_at", updatedAt)
     }
 
@@ -112,6 +118,9 @@ data class DanmakuMetadata(
         manualOverride = obj.optBoolean("manual_override", false),
         inheritedFromFolder = obj.optBoolean("inherited_from_folder", false),
         aiMatched = obj.optBoolean("ai_matched", false),
+        autoMatchSkipped = obj.optBoolean("auto_match_skipped", false),
+        skipReason = obj.optString("skip_reason", ""),
+        noMatchCached = obj.optBoolean("no_match_cached", false),
         updatedAt = obj.optLong("updated_at", 0L),
       )
     }
@@ -239,6 +248,58 @@ internal object DanmakuMetadataParser {
       "視頻",
       "下载",
       "下載",
+    )
+  private val personalFolders =
+    setOf(
+      "dcim",
+      "camera",
+      "screenshots",
+      "screenshot",
+      "screenrecorder",
+      "screenrecords",
+      "screenrecord",
+      "pictures",
+      "wechat",
+      "weixin",
+      "micromsg",
+      "qq",
+      "qq_images",
+      "qqfile_recv",
+      "telegram",
+      "recordings",
+      "voicerecorder",
+      "soundrecorder",
+      "douyin",
+      "tiktok",
+      "kuaishou",
+      "capcut",
+      "jianying",
+      "inshot",
+      "vllo",
+      "whatsapp",
+      "line",
+      "相机",
+      "相機",
+      "相册",
+      "相冊",
+      "截屏",
+      "截圖",
+      "录屏",
+      "錄屏",
+      "屏幕录制",
+      "螢幕錄製",
+      "微信",
+      "图片",
+      "圖片",
+    )
+  private val personalFileRegex =
+    Regex(
+      "(?i)^(?:(?:VID|IMG|PXL|MVIMG|DSC|MVI|MOV|REC|SCR|SVID|SL_MO|C360|B612|BeautyPlus|Snapchat|Insta)[_-]?\\d|" +
+        "(?:wx_camera|mmexport|micromsg|wechat|screen[_-]?record(?:er|ing)?|screen[_-]?capture|rpreplay)[_-]?|" +
+        "(?:19|20)\\d{6}[_-]\\d{4,6}|" +
+        "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$|" +
+        "[0-9a-f]{16,}$|" +
+        "[\\d\\s._-]+$)",
     )
 
   fun normalizeMediaKey(rawPath: String): String = rawPath.trim()
@@ -450,6 +511,33 @@ internal object DanmakuMetadataParser {
       (episode == null && (movieHintRegex.containsMatchIn(stem) || parentFolders.any { movieHintRegex.containsMatchIn(it) })) ||
         (episode == null && !seasonFolderSkipped && season == 1 && year.isNotBlank() && cleanedTitle.isNotBlank())
 
+    // Guard against personal/camera/screen-recording videos and unparseable filenames so we
+    // never waste gateway requests or leak private filenames to AI.
+    val isTrustedMediaSource =
+      sourceType == DanmakuMetadata.SOURCE_JELLYFIN || !spaceGuardFileName.isNullOrBlank()
+    val inPersonalFolder =
+      !isTrustedMediaSource &&
+        sourceType == DanmakuMetadata.SOURCE_LOCAL &&
+        parentFolders.any { it.lowercase() in personalFolders }
+    val isPersonalFileName =
+      !isTrustedMediaSource &&
+        (personalFileRegex.containsMatchIn(stem) || (cleanedTitle.isNotBlank() && personalFileRegex.containsMatchIn(cleanedTitle)))
+    val isUnparseableTitle =
+      !isTrustedMediaSource &&
+        (
+          cleanedTitle.length < 2 ||
+            cleanedTitle == "未知影片" ||
+            looksLikeOpaqueToken(cleanedTitle) ||
+            cleanedTitle.all { it.isDigit() || it.isWhitespace() || it == '-' || it == '_' }
+        )
+
+    val (autoMatchSkipped, skipReason) =
+      when {
+        inPersonalFolder || isPersonalFileName -> true to "疑似私人/录屏视频"
+        isUnparseableTitle -> true to "未识别出有效剧名"
+        else -> false to ""
+      }
+
     return DanmakuMetadata(
       mediaKey = normalizeMediaKey(trimmed),
       folderKey = extractFolderKey(trimmed),
@@ -459,6 +547,8 @@ internal object DanmakuMetadataParser {
       episode = (episode ?: 1).coerceAtLeast(1),
       year = year,
       isMovie = isMovie,
+      autoMatchSkipped = autoMatchSkipped,
+      skipReason = skipReason,
     )
   }
 

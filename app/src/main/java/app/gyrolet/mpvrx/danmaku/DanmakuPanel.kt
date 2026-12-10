@@ -162,6 +162,7 @@ fun DanmakuPanel(
                     "${st.title}$ep · ${st.comments.size} 条$src"
                   }
                   is DanmakuLoadState.Empty -> "未找到本集弹幕（${st.title}）"
+                  is DanmakuLoadState.Skipped -> st.reason
                   is DanmakuLoadState.Error -> "加载失败：${st.message}"
                 }
               Text(
@@ -212,6 +213,8 @@ fun DanmakuPanel(
                       m.manualOverride -> "手动指定"
                       m.inheritedFromFolder -> "目录继承"
                       m.aiMatched -> "AI 辅助识别"
+                      m.autoMatchSkipped -> "已跳过自动匹配"
+                      m.noMatchCached -> "已记录无匹配"
                       m.sourceType == DanmakuMetadata.SOURCE_JELLYFIN -> "Jellyfin"
                       else -> "本地自动解析"
                     }
@@ -252,7 +255,12 @@ fun DanmakuPanel(
             prefs.aiAssistEnabled.set(it)
           }
 
-          if (activeMeta?.manualOverride == true || activeMeta?.inheritedFromFolder == true || activeMeta?.aiMatched == true) {
+          if (
+            activeMeta?.manualOverride == true ||
+              activeMeta?.inheritedFromFolder == true ||
+              activeMeta?.aiMatched == true ||
+              activeMeta?.noMatchCached == true
+          ) {
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.End,
@@ -601,7 +609,7 @@ fun DanmakuPanel(
           OutlinedTextField(
             value = serverDraft,
             onValueChange = { serverDraft = it },
-            placeholder = { Text("留空自动使用当前 Jellyfin /manage/danmaku") },
+            placeholder = { Text("默认 https://danmaku.nihilhhl.lol（留空则走 Jellyfin 同源）") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
           )

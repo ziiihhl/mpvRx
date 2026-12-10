@@ -64,6 +64,11 @@ sealed interface DanmakuLoadState {
     val title: String,
   ) : DanmakuLoadState
 
+  data class Skipped(
+    val itemId: String,
+    val reason: String,
+  ) : DanmakuLoadState
+
   data class Error(
     val itemId: String,
     val message: String,
@@ -269,7 +274,7 @@ object DanmakuManager {
           _state.value = DanmakuLoadState.Error(baseMeta.mediaKey, "请先在设置 → AI 集成中启用并配置 API 与模型")
           return@launch
         }
-        val matched = tryAiAssistedMatch(rawPath, activeDisplayTitle, baseMeta, ep, aiService)
+        val matched = tryAiAssistedMatch(rawPath, activeDisplayTitle, baseMeta, ep, aiService, isManualTrigger = true)
         if (!matched) {
           _state.value = DanmakuLoadState.Empty(baseMeta.mediaKey, _activeMetadata.value?.title ?: baseMeta.title)
         }
@@ -421,6 +426,9 @@ object DanmakuManager {
         manualOverride = true,
         inheritedFromFolder = false,
         aiMatched = false,
+        autoMatchSkipped = false,
+        skipReason = "",
+        noMatchCached = false,
         updatedAt = System.currentTimeMillis() / 1000L,
       )
 
@@ -569,9 +577,19 @@ object DanmakuManager {
 
         // Priority 4: Local video or generic network stream via standardized auto-generated metadata (NO hashing)
         activeRef = null
+        if (storedItem != null && storedItem.noMatchCached && !forceRefresh) {
+          _activeMetadata.value = storedItem
+          _state.value = DanmakuLoadState.Skipped(mediaKey, "已记录无匹配弹幕（可点刷新或手动指定）")
+          return@launch
+        }
+        if (parsed.autoMatchSkipped) {
+          _activeMetadata.value = parsed
+          _state.value = DanmakuLoadState.Skipped(mediaKey, "${parsed.skipReason}，已跳过自动匹配（如需弹幕请手动指定）")
+          return@launch
+        }
         val autoMeta =
           if (storedItem != null && !storedItem.inheritedFromFolder) {
-            storedItem
+            if (forceRefresh && storedItem.noMatchCached) storedItem.copy(noMatchCached = false) else storedItem
           } else {
             parsed
           }
@@ -632,6 +650,7 @@ object DanmakuManager {
     currentMeta: DanmakuMetadata,
     endpoint: GatewayEndpoint,
     aiService: AiService,
+    isManualTrigger: Boolean = false,
   ): Boolean {
     _state.value = DanmakuLoadState.Loading(currentMeta.mediaKey, "自动匹配无结果，正在调用 AI 辅助识别…")
 
@@ -705,7 +724,18 @@ object DanmakuManager {
         .filter { it.isNotBlank() }
         .distinct()
         .take(3)
-    if (candidateTitles.isEmpty()) return false
+    if (candidateTitles.isEmpty()) {
+      if (!isManualTrigger && currentMeta.sourceType != DanmakuMetadata.SOURCE_JELLYFIN) {
+        val negMeta =
+          currentMeta.copy(
+            noMatchCached = true,
+            updatedAt = System.currentTimeMillis() / 1000L,
+          )
+        _activeMetadata.value = negMeta
+        metadataStore.putItem(negMeta)
+      }
+      return false
+    }
 
     for (candTitle in candidateTitles) {
       _state.value = DanmakuLoadState.Loading(currentMeta.mediaKey, "AI 识别为「$candTitle」，正在拉取弹幕…")
@@ -721,6 +751,9 @@ object DanmakuManager {
           ids = currentMeta.ids.copy(dandanAnimeId = null, dandanEpisodeId = null),
           manualOverride = false,
           aiMatched = true,
+          autoMatchSkipped = false,
+          skipReason = "",
+          noMatchCached = false,
           updatedAt = System.currentTimeMillis() / 1000L,
         )
       val outcome = fetchByMetadataInternal(aiMeta, endpoint, forceRefresh = false, emitFinalState = false)

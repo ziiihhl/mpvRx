@@ -10,8 +10,8 @@ class DanmakuPreferences(
   preferenceStore: PreferenceStore,
 ) {
   val enabled = preferenceStore.getBoolean("danmaku_enabled", true)
-  // Leave blank to auto-use "<jellyfin_origin>/manage/danmaku"; or set e.g. "https://danmaku.nihilhhl.lol"
-  val serverUrl = preferenceStore.getString("danmaku_server_url", "")
+  // Default to the dedicated danmaku gateway; clear to blank to auto-use "<jellyfin_origin>/manage/danmaku"
+  val serverUrl = preferenceStore.getString("danmaku_server_url", "https://danmaku.nihilhhl.lol")
   val fontFamily = preferenceStore.getString("danmaku_font_family", "sans_bold")
   val fontSizeSp = preferenceStore.getFloat("danmaku_font_size_sp", 18f)
   val opacity = preferenceStore.getFloat("danmaku_opacity", 0.84f)
