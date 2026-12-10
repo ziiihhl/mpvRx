@@ -4,6 +4,8 @@
 
 package app.gyrolet.mpvrx.danmaku
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -22,8 +24,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +48,9 @@ import app.gyrolet.mpvrx.ui.theme.AppConnectedShapeTokens
 import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
 import app.gyrolet.mpvrx.ui.theme.rememberConnectedShape
 import app.gyrolet.mpvrx.ui.theme.spacing
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import kotlin.math.roundToInt
 
@@ -71,7 +78,28 @@ fun DanmakuPanel(
   val blockColor by prefs.blockColor.collectAsState()
 
   val loadState by DanmakuManager.state.collectAsState()
-  val fontOptions = remember(context) { DanmakuFonts.listAvailableOptions(context) }
+  val scope = rememberCoroutineScope()
+  var fontListVersion by remember { mutableIntStateOf(0) }
+  var fontImportMessage by remember { mutableStateOf<String?>(null) }
+  val fontOptions = remember(context, fontListVersion) { DanmakuFonts.listAvailableOptions(context) }
+  val fontPickerLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+      if (uris.isEmpty()) return@rememberLauncherForActivityResult
+      scope.launch {
+        fontImportMessage = "正在导入字体…"
+        val imported =
+          withContext(Dispatchers.IO) {
+            DanmakuFonts.importFontsFromUris(context, uris)
+          }
+        if (imported.isNotEmpty()) {
+          fontListVersion++
+          prefs.fontFamily.set(imported.first().key)
+          fontImportMessage = "已导入 ${imported.size} 款弹幕字体（独立目录，不影响内封字幕）"
+        } else {
+          fontImportMessage = "未导入有效字体（请选择 .ttf / .otf / .ttc 文件）"
+        }
+      }
+    }
   var serverDraft by remember(serverUrl) { mutableStateOf(serverUrl) }
 
   DraggablePanel(
@@ -247,11 +275,30 @@ fun DanmakuPanel(
           modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.medium),
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          Text(
-            text = "弹幕字体",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Medium,
-          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Text(
+              text = "弹幕字体",
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.Medium,
+            )
+            TextButton(
+              onClick = { fontPickerLauncher.launch(arrayOf("*/*")) },
+              enabled = enabled,
+            ) {
+              Text("+ 导入字体")
+            }
+          }
+          if (!fontImportMessage.isNullOrBlank()) {
+            Text(
+              text = fontImportMessage!!,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
           FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),

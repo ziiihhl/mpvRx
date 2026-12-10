@@ -6,7 +6,9 @@ package app.gyrolet.mpvrx.danmaku
 
 import android.content.Context
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -23,6 +25,7 @@ object DanmakuFonts {
   const val KEY_SERIF = "serif"
   const val KEY_MONOSPACE = "monospace"
   private const val FILE_PREFIX = "file:"
+  private const val DANMAKU_FONTS_DIR = "danmaku_fonts"
 
   val builtInOptions: List<DanmakuFontOption> =
     listOf(
@@ -36,28 +39,103 @@ object DanmakuFonts {
   private val fontExtensions = setOf("ttf", "otf", "ttc")
   private val cache = ConcurrentHashMap<String, Typeface>()
 
+  fun customFontsDir(context: Context): File =
+    File(context.filesDir, DANMAKU_FONTS_DIR).apply {
+      if (!exists()) mkdirs()
+    }
+
   fun listAvailableOptions(context: Context): List<DanmakuFontOption> {
-    val result = ArrayList<DanmakuFontOption>(builtInOptions.size + 8)
+    val result = ArrayList<DanmakuFontOption>(builtInOptions.size + 12)
     result.addAll(builtInOptions)
-    val fontsDir = File(context.filesDir, "fonts")
-    if (fontsDir.isDirectory) {
+    val seenNames = HashSet<String>()
+
+    // Primary isolated directory for danmaku fonts (never scanned by mpv/libass sub-fonts-dir).
+    val isolatedDir = File(context.filesDir, DANMAKU_FONTS_DIR)
+    if (isolatedDir.isDirectory) {
       val files =
-        fontsDir
+        isolatedDir
           .listFiles()
           ?.filter { it.isFile && it.extension.lowercase() in fontExtensions }
           ?.sortedBy { it.name.lowercase() }
           .orEmpty()
       for (f in files) {
-        result.add(
-          DanmakuFontOption(
-            key = "$FILE_PREFIX${f.name}",
-            label = f.nameWithoutExtension,
-            isCustom = true,
-          ),
-        )
+        if (seenNames.add(f.name)) {
+          result.add(
+            DanmakuFontOption(
+              key = "$FILE_PREFIX${f.name}",
+              label = f.nameWithoutExtension,
+              isCustom = true,
+            ),
+          )
+        }
       }
     }
     return result
+  }
+
+  /**
+   * Imports user-selected font files into the isolated `filesDir/danmaku_fonts` directory so
+   * large Pan-CJK danmaku fonts never pollute mpv/libass `sub-fonts-dir`.
+   */
+  fun importFontsFromUris(
+    context: Context,
+    uris: List<Uri>,
+  ): List<DanmakuFontOption> {
+    val destDir = customFontsDir(context)
+    val imported = ArrayList<DanmakuFontOption>()
+    val resolver = context.contentResolver
+
+    for (uri in uris) {
+      val rawName = queryDisplayName(context, uri) ?: continue
+      val safeName = rawName.substringAfterLast('/').substringAfterLast('\\').trim()
+      val ext = safeName.substringAfterLast('.', "").lowercase()
+      if (safeName.isBlank() || ext !in fontExtensions) continue
+
+      val tempFile = File(destDir, ".import_${System.nanoTime()}.$ext")
+      val targetFile = File(destDir, safeName)
+      val copied =
+        runCatching {
+          resolver.openInputStream(uri)?.use { input ->
+            tempFile.outputStream().use { output -> input.copyTo(output) }
+          } ?: return@runCatching false
+          // Verify Android can parse the typeface before keeping it.
+          Typeface.createFromFile(tempFile)
+          if (targetFile.exists()) targetFile.delete()
+          tempFile.renameTo(targetFile)
+        }.getOrDefault(false)
+
+      if (copied && targetFile.isFile) {
+        val key = "$FILE_PREFIX${targetFile.name}"
+        cache.remove("$key|true")
+        cache.remove("$key|false")
+        imported.add(
+          DanmakuFontOption(
+            key = key,
+            label = targetFile.nameWithoutExtension,
+            isCustom = true,
+          ),
+        )
+      } else {
+        tempFile.delete()
+      }
+    }
+    return imported
+  }
+
+  private fun queryDisplayName(
+    context: Context,
+    uri: Uri,
+  ): String? {
+    runCatching {
+      context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+        if (idx >= 0 && cursor.moveToFirst()) {
+          val name = cursor.getString(idx)
+          if (!name.isNullOrBlank()) return name
+        }
+      }
+    }
+    return uri.lastPathSegment?.substringAfterLast('/')
   }
 
   fun resolve(
@@ -72,7 +150,10 @@ object DanmakuFonts {
       when {
         fontKey.startsWith(FILE_PREFIX) -> {
           val name = fontKey.removePrefix(FILE_PREFIX)
-          val file = File(File(context.filesDir, "fonts"), name)
+          val isolated = File(File(context.filesDir, DANMAKU_FONTS_DIR), name)
+          // Graceful read-only fallback for fonts copied before v4 into legacy filesDir/fonts.
+          val legacy = File(File(context.filesDir, "fonts"), name)
+          val file = if (isolated.isFile && isolated.canRead()) isolated else legacy
           val base =
             if (file.isFile && file.canRead()) {
               runCatching { Typeface.createFromFile(file) }.getOrNull()

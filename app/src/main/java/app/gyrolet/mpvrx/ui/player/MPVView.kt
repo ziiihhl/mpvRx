@@ -1026,7 +1026,7 @@ class MPVView(
     // Both primary and secondary use the same font; blank/default choices use mpv's sans-serif.
     val preferredFont = resolveSubtitleFontFamily(subtitlesPreferences)
     val overrideAssSubs = subtitlesPreferences.overrideAssSubs.get()
-    val subAssOverride = if (overrideAssSubs) "force" else "scale"
+    val subAssOverride = if (overrideAssSubs) "force" else "no"
 
     // Note: there is no secondary-sub-speed in official mpv — sub-speed covers text subs.
     val subDelay = (subtitlesPreferences.defaultSubDelay.get() / 1000.0).toString()
@@ -1043,13 +1043,14 @@ class MPVView(
       add("sub-fonts-dir" to fontsDirPath)
       // Auto-detect subtitle encoding
       add("sub-codepage" to "auto")
-      // Allow embedded fonts from MKV/MP4 containers and pre-roll MKV subtitle attachments on HTTP seek/resume
+      // Allow embedded fonts from MKV/MP4 containers without altering demuxer timing
       add("embeddedfonts" to "yes")
-      add("demuxer-mkv-subtitle-preroll" to "yes")
-      add("demuxer-mkv-subtitle-preroll-secs" to "2")
       // Auto-detect font provider (system fonts, embedded fonts, etc.)
       add("sub-font-provider" to "auto")
       add("sub-vsfilter-bidi-compat" to if (subtitlesPreferences.forceRtlSubtitles.get()) "yes" else "no")
+      add("sub-ass-force-style" to "")
+      add("sub-ass-vsfilter-aspect-compat" to "yes")
+      add("sub-ass-vsfilter-blur-compat" to "yes")
 
       // Delay for both primary and secondary (secondary-sub-delay exists in official mpv).
       add("sub-delay" to subDelay)
