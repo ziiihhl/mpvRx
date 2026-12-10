@@ -4,31 +4,26 @@
 
 package app.gyrolet.mpvrx.danmaku
 
+import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Canvas as AndroidCanvas
-import android.graphics.Color as AndroidColor
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.RectF
 import android.graphics.Typeface
-import androidx.compose.foundation.Canvas
+import android.os.SystemClock
+import android.view.View
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import app.gyrolet.mpvrx.preferences.DanmakuPreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
 import app.gyrolet.mpvrx.ui.player.PlaybackSession
@@ -63,88 +58,201 @@ private class ActiveDanmaku(
   }
 }
 
-private class DanmakuRendererState {
-  val fillPaint =
+private data class DanmakuStyleConfig(
+  val fontSizePx: Float,
+  val strokeWidthPx: Float,
+  val opacity: Float,
+  val typeface: Typeface,
+  val displayArea: Float,
+  val speedFactor: Float,
+  val density: Float,
+  val timeOffsetSec: Double,
+  val blockTop: Boolean,
+  val blockBottom: Boolean,
+  val blockColor: Boolean,
+)
+
+/**
+ * Pure standalone Android View for 60/120Hz danmaku rendering.
+ *
+ * Key design invariants so playback A/V sync is NEVER disturbed:
+ * 1. Never registers new libmpv property observers (especially never `time-pos` as DOUBLE).
+ *    Instead reads only the existing 1Hz `propInt["time-pos"]` and Kotlin-side `PlaybackSession.state`.
+ * 2. Drives animation purely via `postInvalidateOnAnimation()` inside this View — zero Compose
+ *    recompositions per frame and zero invalidation of `PlayerControls`.
+ * 3. Pre-renders each active danmaku into a cached Bitmap once on spawn so per-frame draw is just
+ *    `canvas.drawBitmap(...)`.
+ */
+private class DanmakuCanvasView(
+  context: Context,
+) : View(context) {
+  private val fillPaint =
     Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
       style = Paint.Style.FILL
       textAlign = Paint.Align.LEFT
     }
-  val strokePaint =
+  private val strokePaint =
     Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
       style = Paint.Style.STROKE
       strokeJoin = Paint.Join.ROUND
       strokeCap = Paint.Cap.ROUND
       textAlign = Paint.Align.LEFT
     }
-
-  val activeItems = ArrayList<ActiveDanmaku>(96)
-  val recentTextTimes = HashMap<String, Double>(256)
-
-  var comments: List<DanmakuComment> = emptyList()
-  var nextIndex: Int = 0
-
-  // Smooth 60/120Hz playback clock interpolated between mpv time-pos emissions
-  var anchorVideoSec: Double = 0.0
-  var anchorFrameNanos: Long = 0L
-  var smoothVideoSec: Double = 0.0
-  var lastMpvPos: Double = Double.NaN
-  var clockInitialized: Boolean = false
-
-  // Track last layout/style metrics so cached bitmaps invalidate only on actual style changes
-  var lastFontSizePx: Float = -1f
-  var lastStrokeWidthPx: Float = -1f
-  var lastOpacity: Float = -1f
-  var lastTypeface: Typeface? = null
-  var lastBlockColor: Boolean = false
-  var styleGeneration: Int = 0
-  var lastVideoRect: RectF = RectF()
   private val bitmapDrawPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+  private val activeItems = ArrayList<ActiveDanmaku>(96)
+  private val recentTextTimes = HashMap<String, Double>(256)
+
+  private var comments: List<DanmakuComment> = emptyList()
+  private var nextIndex: Int = 0
+
+  // Smooth wall-clock interpolation anchored solely to 1Hz integer time-pos ticks
+  private var anchorVideoSec: Double = 0.0
+  private var anchorWallNanos: Long = 0L
+  private var smoothVideoSec: Double = 0.0
+  private var lastIntPosSec: Int = Int.MIN_VALUE
+  private var lastTickWallNanos: Long = 0L
+  private var estimatedSpeed: Double = 1.0
+  private var clockInitialized: Boolean = false
+  private var paused: Boolean = true
+
+  private var style: DanmakuStyleConfig? = null
+  private var lastFontSizePx: Float = -1f
+  private var lastStrokeWidthPx: Float = -1f
+  private var lastOpacity: Float = -1f
+  private var lastTypeface: Typeface? = null
+  private var lastBlockColor: Boolean = false
+  private var styleGeneration: Int = 0
+
+  init {
+    isClickable = false
+    isFocusable = false
+    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    setWillNotDraw(false)
+  }
 
   fun updateComments(newComments: List<DanmakuComment>) {
     if (comments === newComments) return
     comments = newComments
     resetAt(smoothVideoSec)
+    postInvalidateOnAnimation()
   }
 
-  fun configurePaints(
-    fontSizePx: Float,
-    strokeWidthPx: Float,
-    opacity: Float,
-    typeface: Typeface,
-    blockColor: Boolean,
+  fun updateStyle(newStyle: DanmakuStyleConfig) {
+    val prevOffset = style?.timeOffsetSec
+    style = newStyle
+    val paintChanged =
+      newStyle.fontSizePx != lastFontSizePx ||
+        newStyle.strokeWidthPx != lastStrokeWidthPx ||
+        newStyle.opacity != lastOpacity ||
+        newStyle.typeface !== lastTypeface ||
+        newStyle.blockColor != lastBlockColor
+    if (paintChanged) {
+      fillPaint.textSize = newStyle.fontSizePx
+      fillPaint.typeface = newStyle.typeface
+      strokePaint.textSize = newStyle.fontSizePx
+      strokePaint.typeface = newStyle.typeface
+      strokePaint.strokeWidth = newStyle.strokeWidthPx
+      val fillAlpha = (newStyle.opacity.coerceIn(0.15f, 1f) * 255f).roundToInt()
+      val strokeAlpha = (fillAlpha * 0.72f).roundToInt().coerceIn(0, 255)
+      val shadowAlpha = (fillAlpha * 0.58f).roundToInt().coerceIn(0, 255)
+      strokePaint.color = Color.argb(strokeAlpha, 0, 0, 0)
+      val shadowRadius = max(1.5f, newStyle.fontSizePx * 0.055f)
+      val shadowOffset = max(1.0f, newStyle.fontSizePx * 0.032f)
+      strokePaint.setShadowLayer(
+        shadowRadius,
+        shadowOffset,
+        shadowOffset,
+        Color.argb(shadowAlpha, 0, 0, 0),
+      )
+      lastFontSizePx = newStyle.fontSizePx
+      lastStrokeWidthPx = newStyle.strokeWidthPx
+      lastOpacity = newStyle.opacity
+      lastTypeface = newStyle.typeface
+      lastBlockColor = newStyle.blockColor
+      styleGeneration++
+    }
+    if (prevOffset != null && abs(prevOffset - newStyle.timeOffsetSec) > 0.01 && clockInitialized) {
+      val shifted = smoothVideoSec + (prevOffset - newStyle.timeOffsetSec)
+      anchorVideoSec = shifted
+      anchorWallNanos = SystemClock.elapsedRealtimeNanos()
+      smoothVideoSec = shifted
+      resetAt(max(0.0, shifted - 0.5))
+    }
+    postInvalidateOnAnimation()
+  }
+
+  fun updatePlaybackTick(
+    intPosSec: Int?,
+    isPausedOrBuffering: Boolean,
   ) {
-    val changed =
-      fontSizePx != lastFontSizePx ||
-        strokeWidthPx != lastStrokeWidthPx ||
-        opacity != lastOpacity ||
-        typeface !== lastTypeface ||
-        blockColor != lastBlockColor
-    if (!changed) return
+    val nowNanos = SystemClock.elapsedRealtimeNanos()
+    val offset = style?.timeOffsetSec ?: 0.0
 
-    fillPaint.textSize = fontSizePx
-    fillPaint.typeface = typeface
-    strokePaint.textSize = fontSizePx
-    strokePaint.typeface = typeface
-    strokePaint.strokeWidth = strokeWidthPx
-    val fillAlpha = (opacity.coerceIn(0.15f, 1f) * 255f).roundToInt()
-    val strokeAlpha = (fillAlpha * 0.72f).roundToInt().coerceIn(0, 255)
-    val shadowAlpha = (fillAlpha * 0.58f).roundToInt().coerceIn(0, 255)
-    strokePaint.color = AndroidColor.argb(strokeAlpha, 0, 0, 0)
-    val shadowRadius = max(1.5f, fontSizePx * 0.055f)
-    val shadowOffset = max(1.0f, fontSizePx * 0.032f)
-    strokePaint.setShadowLayer(
-      shadowRadius,
-      shadowOffset,
-      shadowOffset,
-      AndroidColor.argb(shadowAlpha, 0, 0, 0),
-    )
+    if (isPausedOrBuffering != paused) {
+      if (isPausedOrBuffering && clockInitialized) {
+        smoothVideoSec = anchorVideoSec + ((nowNanos - anchorWallNanos) * 1e-9) * estimatedSpeed
+        anchorVideoSec = smoothVideoSec
+        anchorWallNanos = nowNanos
+        lastTickWallNanos = 0L
+      } else if (!isPausedOrBuffering && clockInitialized) {
+        anchorWallNanos = nowNanos
+        lastTickWallNanos = 0L
+      }
+      paused = isPausedOrBuffering
+    }
 
-    lastFontSizePx = fontSizePx
-    lastStrokeWidthPx = strokeWidthPx
-    lastOpacity = opacity
-    lastTypeface = typeface
-    lastBlockColor = blockColor
-    styleGeneration++
+    if (intPosSec != null && intPosSec >= 0 && intPosSec != lastIntPosSec) {
+      val target = intPosSec.toDouble() - offset
+      if (!clockInitialized) {
+        anchorVideoSec = target
+        anchorWallNanos = nowNanos
+        smoothVideoSec = target
+        lastIntPosSec = intPosSec
+        lastTickWallNanos = nowNanos
+        clockInitialized = true
+        resetAt(max(0.0, target - 1.5))
+      } else {
+        val predicted =
+          if (paused) {
+            smoothVideoSec
+          } else {
+            anchorVideoSec + ((nowNanos - anchorWallNanos) * 1e-9) * estimatedSpeed
+          }
+        val deltaSec = intPosSec - lastIntPosSec
+        val drift = target - predicted
+
+        if (abs(drift) > 1.8 || deltaSec < 0 || deltaSec > 4) {
+          // Seek or jump: snap cleanly and re-index
+          anchorVideoSec = target
+          anchorWallNanos = nowNanos
+          smoothVideoSec = target
+          lastTickWallNanos = 0L
+          resetAt(max(0.0, target - 0.5))
+        } else {
+          // Track playback speed purely from 1Hz integer-second tick cadence
+          if (!paused && lastTickWallNanos > 0L && deltaSec in 1..3) {
+            val wallDeltaSec = (nowNanos - lastTickWallNanos) * 1e-9
+            if (wallDeltaSec in 0.2..4.5) {
+              val instantSpeed = (deltaSec / wallDeltaSec).coerceIn(0.25, 4.0)
+              val blendedSpeed = estimatedSpeed * 0.65 + instantSpeed * 0.35
+              estimatedSpeed = if (abs(blendedSpeed - 1.0) < 0.08) 1.0 else blendedSpeed
+            }
+          }
+          // Gentle phase-lock without stepping backwards
+          val locked = predicted + drift * 0.35
+          anchorVideoSec = locked
+          anchorWallNanos = nowNanos
+          smoothVideoSec = locked
+          lastTickWallNanos = nowNanos
+        }
+        lastIntPosSec = intPosSec
+      }
+    }
+
+    if (!paused || activeItems.isNotEmpty()) {
+      postInvalidateOnAnimation()
+    }
   }
 
   fun releaseBitmaps() {
@@ -153,11 +261,23 @@ private class DanmakuRendererState {
     }
   }
 
-  fun resetAt(videoSec: Double) {
+  private fun resetAt(videoSec: Double) {
     releaseBitmaps()
     activeItems.clear()
     recentTextTimes.clear()
     nextIndex = findStartIndex(videoSec)
+  }
+
+  private fun findStartIndex(targetSec: Double): Int {
+    val list = comments
+    if (list.isEmpty()) return 0
+    var lo = 0
+    var hi = list.size
+    while (lo < hi) {
+      val mid = (lo + hi) ushr 1
+      if (list[mid].timeSec < targetSec) lo = mid + 1 else hi = mid
+    }
+    return lo
   }
 
   private fun ensureItemBitmap(
@@ -190,11 +310,11 @@ private class DanmakuRendererState {
 
     return try {
       val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-      val offscreen = AndroidCanvas(bmp)
+      val offscreen = Canvas(bmp)
       val baselineY = padTop - fontMetrics.ascent
       val rgb = if (blockColor) 0xFFFFFF else item.comment.colorRgb
       fillPaint.color =
-        AndroidColor.argb(
+        Color.argb(
           fillAlpha,
           (rgb shr 16) and 0xFF,
           (rgb shr 8) and 0xFF,
@@ -214,88 +334,18 @@ private class DanmakuRendererState {
     }
   }
 
-  private fun findStartIndex(targetSec: Double): Int {
-    val list = comments
-    if (list.isEmpty()) return 0
-    var lo = 0
-    var hi = list.size
-    while (lo < hi) {
-      val mid = (lo + hi) ushr 1
-      if (list[mid].timeSec < targetSec) lo = mid + 1 else hi = mid
+  override fun onDraw(canvas: Canvas) {
+    val cfg = style ?: return
+    val w = width.toFloat()
+    val h = height.toFloat()
+    if (w <= 10f || h <= 10f || comments.isEmpty() || !clockInitialized) return
+
+    if (!paused) {
+      val nowNanos = SystemClock.elapsedRealtimeNanos()
+      smoothVideoSec = anchorVideoSec + ((nowNanos - anchorWallNanos) * 1e-9) * estimatedSpeed
     }
-    return lo
-  }
-
-  fun updateClock(
-    frameNanos: Long,
-    mpvPosSec: Double?,
-    paused: Boolean,
-    speed: Double,
-    timeOffsetSec: Double,
-  ) {
-    val effectiveSpeed = speed.coerceIn(0.25, 4.0)
-    if (mpvPosSec != null && mpvPosSec.isFinite() && mpvPosSec >= 0.0) {
-      val target = mpvPosSec - timeOffsetSec
-      if (!clockInitialized) {
-        anchorVideoSec = target
-        anchorFrameNanos = frameNanos
-        smoothVideoSec = target
-        lastMpvPos = mpvPosSec
-        clockInitialized = true
-        resetAt(max(0.0, target - 1.5))
-        return
-      }
-      val predicted =
-        if (paused) {
-          smoothVideoSec
-        } else {
-          anchorVideoSec + ((frameNanos - anchorFrameNanos) * 1e-9) * effectiveSpeed
-        }
-      val drift = target - predicted
-      if (abs(drift) > 0.45) {
-        // User seeked or playback jumped: snap immediately & re-index
-        anchorVideoSec = target
-        anchorFrameNanos = frameNanos
-        smoothVideoSec = target
-        lastMpvPos = mpvPosSec
-        resetAt(max(0.0, target - 0.5))
-        return
-      }
-      if (mpvPosSec != lastMpvPos) {
-        // Gentle phase-lock prevents clock drift without causing 24Hz stutter
-        val blended = predicted + drift * 0.22
-        anchorVideoSec = blended
-        anchorFrameNanos = frameNanos
-        smoothVideoSec = blended
-        lastMpvPos = mpvPosSec
-      } else {
-        smoothVideoSec = if (paused) anchorVideoSec else predicted
-      }
-    } else if (clockInitialized && !paused) {
-      smoothVideoSec = anchorVideoSec + ((frameNanos - anchorFrameNanos) * 1e-9) * effectiveSpeed
-    } else if (paused && clockInitialized) {
-      anchorVideoSec = smoothVideoSec
-      anchorFrameNanos = frameNanos
-    }
-  }
-
-  fun stepAndDraw(
-    canvas: android.graphics.Canvas,
-    clipRect: RectF,
-    fontSizePx: Float,
-    opacity: Float,
-    displayArea: Float,
-    speedFactor: Float,
-    density: Float,
-    blockTop: Boolean,
-    blockBottom: Boolean,
-    blockColor: Boolean,
-  ) {
-    val width = clipRect.width()
-    val height = clipRect.height()
-    if (width <= 10f || height <= 10f) return
-
     val now = smoothVideoSec
+
     // Purge expired items and recycle their cached bitmaps
     var i = activeItems.size - 1
     while (i >= 0) {
@@ -307,14 +357,15 @@ private class DanmakuRendererState {
       i--
     }
 
+    val fontSizePx = cfg.fontSizePx
     val lineHeight = max(fontSizePx * 1.26f, 24f)
     val topPadding = max(fontSizePx * 0.35f, 8f)
-    val maxAreaY = height * displayArea.coerceIn(0.20f, 1.0f)
+    val maxAreaY = h * cfg.displayArea.coerceIn(0.20f, 1.0f)
     val rawScrollLanes = max(1, ((maxAreaY - topPadding) / lineHeight).toInt())
-    val numScrollLanes = max(1, (rawScrollLanes * density.coerceIn(0.25f, 1f)).roundToInt())
+    val numScrollLanes = max(1, (rawScrollLanes * cfg.density.coerceIn(0.25f, 1f)).roundToInt())
     val numTopLanes = min(3, numScrollLanes)
     val numBotLanes = 3
-    val baseDuration = (10.5 / speedFactor.coerceIn(0.4f, 2.2f)).coerceIn(4.0, 22.0)
+    val baseDuration = (10.5 / cfg.speedFactor.coerceIn(0.4f, 2.2f)).coerceIn(4.0, 22.0)
     val fixedDuration = 4.2
     val gapPx = max(fontSizePx * 1.35f, 32f)
 
@@ -323,10 +374,8 @@ private class DanmakuRendererState {
     while (nextIndex < comments.size && comments[nextIndex].timeSec <= now && spawnedThisFrame < 12) {
       val c = comments[nextIndex]
       nextIndex++
-      // Skip stale comments if we fell far behind
       if (now - c.timeSec > 1.2) continue
 
-      // Light duplicate spam suppression within 1.5s
       val prevSeen = recentTextTimes[c.text]
       if (prevSeen != null && (c.timeSec - prevSeen) < 1.5) continue
       recentTextTimes[c.text] = c.timeSec
@@ -344,8 +393,8 @@ private class DanmakuRendererState {
           4 -> 4
           else -> 1
         }
-      if (mode == 5 && blockTop) continue
-      if (mode == 4 && blockBottom) continue
+      if (mode == 5 && cfg.blockTop) continue
+      if (mode == 4 && cfg.blockBottom) continue
 
       val textW = fillPaint.measureText(c.text)
       if (mode == 5) {
@@ -361,11 +410,10 @@ private class DanmakuRendererState {
           spawnedThisFrame++
         }
       } else {
-        // Bilibili-style natural cadence: longer comments move slightly faster
         val dur =
-          (baseDuration * (width + textW) / (width + fontSizePx * 7.5))
+          (baseDuration * (w + textW) / (w + fontSizePx * 7.5))
             .coerceIn(baseDuration * 0.85, baseDuration * 1.15)
-        val lane = pickScrollLane(numScrollLanes, width, textW, dur, gapPx, now)
+        val lane = pickScrollLane(numScrollLanes, w, textW, dur, gapPx, now)
         if (lane >= 0) {
           activeItems.add(ActiveDanmaku(c, 1, lane, c.timeSec, dur, textW))
           spawnedThisFrame++
@@ -373,66 +421,67 @@ private class DanmakuRendererState {
       }
     }
 
-    if (activeItems.isEmpty()) return
+    if (activeItems.isNotEmpty()) {
+      val fillAlpha = (cfg.opacity.coerceIn(0.15f, 1f) * 255f).roundToInt()
+      val fontMetrics = fillPaint.fontMetrics
+      val baselineOffset = -fontMetrics.ascent
 
-    val fillAlpha = (opacity.coerceIn(0.15f, 1f) * 255f).roundToInt()
-    val fontMetrics = fillPaint.fontMetrics
-    val baselineOffset = -fontMetrics.ascent
+      for (pass in 0..1) {
+        val drawFixed = pass == 1
+        for (idx in 0 until activeItems.size) {
+          val item = activeItems[idx]
+          val isFixed = item.mode == 4 || item.mode == 5
+          if (isFixed != drawFixed) continue
 
-    canvas.save()
-    canvas.clipRect(clipRect)
+          val elapsed = now - item.spawnTimeSec
+          if (elapsed < 0.0 || elapsed > item.durationSec) continue
 
-    // Draw scrolling items first (layer 1), then fixed top/bottom (layer 2)
-    for (pass in 0..1) {
-      val drawFixed = pass == 1
-      for (idx in 0 until activeItems.size) {
-        val item = activeItems[idx]
-        val isFixed = item.mode == 4 || item.mode == 5
-        if (isFixed != drawFixed) continue
-
-        val elapsed = now - item.spawnTimeSec
-        if (elapsed < 0.0 || elapsed > item.durationSec) continue
-
-        val x: Float
-        val yTop: Float
-        if (item.mode == 5) {
-          x = clipRect.left + (width - item.measuredWidthPx) * 0.5f
-          yTop = clipRect.top + topPadding + item.lane * lineHeight
-        } else if (item.mode == 4) {
-          x = clipRect.left + (width - item.measuredWidthPx) * 0.5f
-          // Keep bottom fixed danmaku cleanly above bottom bilingual subtitle zone (~20% from bottom)
-          yTop = clipRect.bottom - height * 0.22f - (item.lane + 1) * lineHeight
-        } else {
-          val progress = (elapsed / item.durationSec).toFloat()
-          val startX = clipRect.right + 8f
-          val endX = clipRect.left - item.measuredWidthPx - 8f
-          x = startX + (endX - startX) * progress
-          yTop = clipRect.top + topPadding + item.lane * lineHeight
-        }
-
-        val cached = ensureItemBitmap(item, fontSizePx, fillAlpha, blockColor, fontMetrics)
-        if (cached != null) {
-          canvas.drawBitmap(cached, x - item.bitmapPadLeftPx, yTop - item.bitmapPadTopPx, bitmapDrawPaint)
-        } else {
-          val baselineY = yTop + baselineOffset
-          val rgb = if (blockColor) 0xFFFFFF else item.comment.colorRgb
-          fillPaint.color =
-            AndroidColor.argb(
-              fillAlpha,
-              (rgb shr 16) and 0xFF,
-              (rgb shr 8) and 0xFF,
-              rgb and 0xFF,
-            )
-
-          if (strokePaint.strokeWidth > 0.1f) {
-            canvas.drawText(item.comment.text, x, baselineY, strokePaint)
+          val x: Float
+          val yTop: Float
+          if (item.mode == 5) {
+            x = (w - item.measuredWidthPx) * 0.5f
+            yTop = topPadding + item.lane * lineHeight
+          } else if (item.mode == 4) {
+            x = (w - item.measuredWidthPx) * 0.5f
+            yTop = h - h * 0.22f - (item.lane + 1) * lineHeight
+          } else {
+            val progress = (elapsed / item.durationSec).toFloat()
+            val startX = w + 8f
+            val endX = -item.measuredWidthPx - 8f
+            x = startX + (endX - startX) * progress
+            yTop = topPadding + item.lane * lineHeight
           }
-          canvas.drawText(item.comment.text, x, baselineY, fillPaint)
+
+          val cached = ensureItemBitmap(item, fontSizePx, fillAlpha, cfg.blockColor, fontMetrics)
+          if (cached != null) {
+            canvas.drawBitmap(cached, x - item.bitmapPadLeftPx, yTop - item.bitmapPadTopPx, bitmapDrawPaint)
+          } else {
+            val baselineY = yTop + baselineOffset
+            val rgb = if (cfg.blockColor) 0xFFFFFF else item.comment.colorRgb
+            fillPaint.color =
+              Color.argb(
+                fillAlpha,
+                (rgb shr 16) and 0xFF,
+                (rgb shr 8) and 0xFF,
+                rgb and 0xFF,
+              )
+            if (strokePaint.strokeWidth > 0.1f) {
+              canvas.drawText(item.comment.text, x, baselineY, strokePaint)
+            }
+            canvas.drawText(item.comment.text, x, baselineY, fillPaint)
+          }
         }
       }
     }
 
-    canvas.restore()
+    if (!paused && (activeItems.isNotEmpty() || nextIndex < comments.size)) {
+      postInvalidateOnAnimation()
+    }
+  }
+
+  override fun onDetachedFromWindow() {
+    releaseBitmaps()
+    super.onDetachedFromWindow()
   }
 
   private fun pickFixedLane(
@@ -474,12 +523,10 @@ private class DanmakuRendererState {
 
         val prevSpeed = (width + prev.measuredWidthPx) / prev.durationSec
         val prevTailX = width - prevSpeed * prevElapsed + prev.measuredWidthPx
-        // Condition 1: previous tail + gap must be fully inside the right edge
         if (prevTailX + gapPx > width) {
           blocked = true
           break
         }
-        // Condition 2: new faster comment must not catch up to previous comment before previous exits
         if (newSpeed > prevSpeed) {
           val dist = width - (prevTailX + gapPx)
           val catchSec = dist / (newSpeed - prevSpeed)
@@ -495,39 +542,24 @@ private class DanmakuRendererState {
   }
 }
 
-private fun parseVideoRect(
-  rectProp: String?,
-  canvasW: Float,
-  canvasH: Float,
-  out: RectF,
-) {
-  if (!rectProp.isNullOrBlank()) {
-    val parts = rectProp.split(",")
-    if (parts.size == 4) {
-      val l = parts[0].trim().toFloatOrNull()
-      val t = parts[1].trim().toFloatOrNull()
-      val r = parts[2].trim().toFloatOrNull()
-      val b = parts[3].trim().toFloatOrNull()
-      if (l != null && t != null && r != null && b != null && r - l > 100f && b - t > 100f) {
-        out.set(
-          l.coerceIn(0f, canvasW),
-          t.coerceIn(0f, canvasH),
-          r.coerceIn(0f, canvasW),
-          b.coerceIn(0f, canvasH),
-        )
-        return
-      }
-    }
-  }
-  out.set(0f, 0f, canvasW, canvasH)
-}
-
 @Composable
 fun DanmakuOverlay(
   modifier: Modifier = Modifier,
 ) {
   val prefs = koinInject<DanmakuPreferences>()
   val enabled by prefs.enabled.collectAsState()
+  // Strict short-circuit when disabled: zero PlaybackSession observers, zero network fetches,
+  // zero Views, zero Compose recompositions.
+  if (!enabled) return
+
+  DanmakuOverlayActive(prefs = prefs, modifier = modifier)
+}
+
+@Composable
+private fun DanmakuOverlayActive(
+  prefs: DanmakuPreferences,
+  modifier: Modifier = Modifier,
+) {
   val serverUrl by prefs.serverUrl.collectAsState()
   val fontFamily by prefs.fontFamily.collectAsState()
   val fontSizeSp by prefs.fontSizeSp.collectAsState()
@@ -542,34 +574,25 @@ fun DanmakuOverlay(
   val blockBottom by prefs.blockBottom.collectAsState()
   val blockColor by prefs.blockColor.collectAsState()
 
-  val streamPath by PlaybackSession.propString["path"].collectAsState()
-  val origPath by PlaybackSession.propString["user-data/mpvrx/original-path"].collectAsState()
-  val mpvPos by PlaybackSession.propDouble["time-pos"].collectAsState()
-  val paused by PlaybackSession.propBoolean["pause"].collectAsState()
-  val playbackSpeed by PlaybackSession.propDouble["speed"].collectAsState()
-  val videoRectProp by PlaybackSession.propString["android-video-rect"].collectAsState()
-
+  // Read ONLY pure-Kotlin PlaybackSession.state and the existing 1Hz propInt["time-pos"].
+  // Never register new libmpv property observers (especially never propDouble["time-pos"]).
+  val sessionState by PlaybackSession.state.collectAsState()
+  val mpvPosSec by PlaybackSession.propInt["time-pos"].collectAsState()
   val loadState by DanmakuManager.state.collectAsState()
-  val renderer = remember { DanmakuRendererState() }
 
-  // Auto-load danmaku whenever Jellyfin playback path or server URL changes
-  LaunchedEffect(streamPath, origPath, serverUrl) {
-    val activePath = if (DanmakuManager.parseJellyfinStream(streamPath) != null) streamPath else origPath
+  val activePath =
+    remember(sessionState.currentItem?.playableUri, sessionState.currentItem?.originalUri) {
+      val playable = sessionState.currentItem?.playableUri
+      val original = sessionState.currentItem?.originalUri
+      if (DanmakuManager.parseJellyfinStream(playable) != null) playable else original
+    }
+
+  LaunchedEffect(activePath, serverUrl) {
     DanmakuManager.onPlaybackPathChanged(activePath, serverUrl)
   }
 
   val loadedComments = (loadState as? DanmakuLoadState.Loaded)?.comments.orEmpty()
-  LaunchedEffect(loadedComments) {
-    renderer.updateComments(loadedComments)
-  }
-
-  DisposableEffect(renderer) {
-    onDispose {
-      renderer.releaseBitmaps()
-    }
-  }
-
-  if (!enabled || loadedComments.isEmpty()) return
+  if (loadedComments.isEmpty()) return
 
   val context = LocalContext.current
   val density = LocalDensity.current
@@ -580,52 +603,50 @@ fun DanmakuOverlay(
       DanmakuFonts.resolve(context, fontFamily, boldText)
     }
 
-  val currentMpvPos by rememberUpdatedState(mpvPos)
-  val currentPaused by rememberUpdatedState(paused ?: false)
-  val currentSpeed by rememberUpdatedState(playbackSpeed ?: 1.0)
-  val currentOffset by rememberUpdatedState(timeOffsetSec.toDouble())
-
-  // Drive smooth 60/120Hz animation loop synced to Android Choreographer
-  var frameTick by remember { mutableLongStateOf(0L) }
-  LaunchedEffect(enabled, loadedComments) {
-    while (true) {
-      withFrameNanos { frameNanos ->
-        renderer.updateClock(
-          frameNanos = frameNanos,
-          mpvPosSec = currentMpvPos,
-          paused = currentPaused,
-          speed = currentSpeed,
-          timeOffsetSec = currentOffset,
-        )
-        frameTick = frameNanos
-      }
-    }
-  }
-
-  Canvas(modifier = modifier.fillMaxSize()) {
-    // Read frameTick so Compose redraws on every Choreographer tick
-    if (frameTick == 0L) return@Canvas
-    renderer.configurePaints(
-      fontSizePx = fontSizePx,
-      strokeWidthPx = strokeWidthPx,
-      opacity = opacity,
-      typeface = activeTypeface,
-      blockColor = blockColor,
-    )
-    parseVideoRect(videoRectProp, size.width, size.height, renderer.lastVideoRect)
-    drawIntoCanvas { composeCanvas ->
-      renderer.stepAndDraw(
-        canvas = composeCanvas.nativeCanvas,
-        clipRect = renderer.lastVideoRect,
+  val styleConfig =
+    remember(
+      fontSizePx,
+      strokeWidthPx,
+      opacity,
+      activeTypeface,
+      displayArea,
+      speedFactor,
+      densityPref,
+      timeOffsetSec,
+      blockTop,
+      blockBottom,
+      blockColor,
+    ) {
+      DanmakuStyleConfig(
         fontSizePx = fontSizePx,
+        strokeWidthPx = strokeWidthPx,
         opacity = opacity,
+        typeface = activeTypeface,
         displayArea = displayArea,
         speedFactor = speedFactor,
         density = densityPref,
+        timeOffsetSec = timeOffsetSec.toDouble(),
         blockTop = blockTop,
         blockBottom = blockBottom,
         blockColor = blockColor,
       )
     }
-  }
+
+  val isPausedOrBuffering = sessionState.paused || sessionState.isBuffering
+
+  AndroidView(
+    modifier = modifier.fillMaxSize(),
+    factory = { ctx -> DanmakuCanvasView(ctx) },
+    update = { view ->
+      view.updateStyle(styleConfig)
+      view.updateComments(loadedComments)
+      view.updatePlaybackTick(
+        intPosSec = mpvPosSec,
+        isPausedOrBuffering = isPausedOrBuffering,
+      )
+    },
+    onRelease = { view ->
+      view.releaseBitmaps()
+    },
+  )
 }
