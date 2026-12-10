@@ -25,16 +25,30 @@ dependencyResolutionManagement {
     // Keep a mirror ahead of Maven Central so builds can resolve Central artifacts during 429s.
     maven(url = "https://maven-central.storage-download.googleapis.com/maven2/")
     mavenCentral()
+    val localMpvlibRepo = providers.gradleProperty("mpvlibLocalRepo").orNull
     exclusiveContent {
       forRepository {
-        ivy {
-          name = "mpvlibGitHubReleases"
-          url = uri("https://github.com/Riteshp2001/mpvlibAndroid/releases/download")
-          patternLayout {
-            artifact("v[revision]/[artifact]-[revision].[ext]")
+        if (!localMpvlibRepo.isNullOrBlank()) {
+          ivy {
+            name = "mpvlibLocal"
+            url = uri(file(localMpvlibRepo))
+            patternLayout {
+              artifact("v[revision]/[artifact]-[revision].[ext]")
+            }
+            metadataSources {
+              artifact()
+            }
           }
-          metadataSources {
-            artifact()
+        } else {
+          ivy {
+            name = "mpvlibGitHubReleases"
+            url = uri("https://github.com/Riteshp2001/mpvlibAndroid/releases/download")
+            patternLayout {
+              artifact("v[revision]/[artifact]-[revision].[ext]")
+            }
+            metadataSources {
+              artifact()
+            }
           }
         }
       }
