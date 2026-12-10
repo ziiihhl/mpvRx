@@ -191,6 +191,7 @@ class App :
     if (!BuildConfig.MPV_SUPPORTS_VULKAN) {
       getKoin().get<DecoderPreferences>().useVulkan.set(false)
     }
+    app.gyrolet.mpvrx.danmaku.DanmakuManager.init(this)
     val advancedPreferences = getKoin().get<AdvancedPreferences>()
     applicationScope.launch {
       advancedPreferences.debugLogSizeMb

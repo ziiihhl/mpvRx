@@ -12,9 +12,14 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -78,7 +83,18 @@ fun DanmakuPanel(
   val blockColor by prefs.blockColor.collectAsState()
 
   val loadState by DanmakuManager.state.collectAsState()
+  val activeMeta by DanmakuManager.activeMetadata.collectAsState()
   val scope = rememberCoroutineScope()
+  var matcherExpanded by remember { mutableStateOf(false) }
+  var searchQuery by remember(activeMeta?.mediaKey) { mutableStateOf(activeMeta?.title.orEmpty()) }
+  var searching by remember { mutableStateOf(false) }
+  var searchError by remember { mutableStateOf<String?>(null) }
+  var searchResults by remember { mutableStateOf<List<DanmakuAnimeCandidate>>(emptyList()) }
+  var selectedAnime by remember { mutableStateOf<DanmakuAnimeCandidate?>(null) }
+  var loadingEpisodes by remember { mutableStateOf(false) }
+  var episodeResults by remember { mutableStateOf<List<DanmakuEpisodeCandidate>>(emptyList()) }
+  var applyToFolder by remember { mutableStateOf(true) }
+
   var fontListVersion by remember { mutableIntStateOf(0) }
   var fontImportMessage by remember { mutableStateOf<String?>(null) }
   val fontOptions = remember(context, fontListVersion) { DanmakuFonts.listAvailableOptions(context) }
@@ -117,7 +133,7 @@ fun DanmakuPanel(
     ) {
       // Card 0: Master switch + live status + reload
       Card(
-        shape = rememberConnectedShape(0, 4, ConnectedLayout.Vertical),
+        shape = rememberConnectedShape(0, 5, ConnectedLayout.Vertical),
         colors = panelCardsColors(),
       ) {
         Column(
@@ -137,7 +153,7 @@ fun DanmakuPanel(
               )
               val statusText =
                 when (val st = loadState) {
-                  DanmakuLoadState.Idle -> "播放 Jellyfin 视频时自动加载"
+                  DanmakuLoadState.Idle -> "支持 Jellyfin、播放记录与本地视频自动匹配"
                   is DanmakuLoadState.Loading -> "正在拉取弹幕…"
                   is DanmakuLoadState.Loaded -> {
                     val ep = if (st.episode.isNotBlank()) " #${st.episode}" else ""
@@ -168,9 +184,237 @@ fun DanmakuPanel(
         }
       }
 
-      // Card 1: Real-time Visual & Motion Sliders (0ms instant response)
+      // Card 1: Standardized Metadata & Manual Anime Matcher (hash-free, local + Jellyfin)
       Card(
-        shape = rememberConnectedShape(1, 4, ConnectedLayout.Vertical),
+        shape = rememberConnectedShape(1, 5, ConnectedLayout.Vertical),
+        colors = panelCardsColors(),
+      ) {
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.medium),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "番剧匹配（规范元数据）",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Medium,
+              )
+              val metaSummary =
+                activeMeta?.let { m ->
+                  val modeLabel =
+                    when {
+                      m.manualOverride -> "手动指定"
+                      m.inheritedFromFolder -> "目录继承"
+                      m.sourceType == DanmakuMetadata.SOURCE_JELLYFIN -> "Jellyfin"
+                      else -> "本地自动解析"
+                    }
+                  val epLabel = if (m.isMovie) "剧场版" else "S${m.season}E${m.effectiveEpisode}"
+                  val yearPart = if (m.year.isNotBlank()) " (${m.year})" else ""
+                  "${m.title}$yearPart · $epLabel · $modeLabel"
+                } ?: "尚未生成当前视频元数据"
+              Text(
+                text = metaSummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            TextButton(
+              onClick = {
+                matcherExpanded = !matcherExpanded
+                if (matcherExpanded && searchQuery.isBlank()) {
+                  searchQuery = activeMeta?.title.orEmpty()
+                }
+              },
+              enabled = enabled,
+            ) {
+              Text(if (matcherExpanded) "收起" else "指定番剧")
+            }
+          }
+
+          if (activeMeta?.manualOverride == true || activeMeta?.inheritedFromFolder == true) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.End,
+            ) {
+              TextButton(
+                onClick = {
+                  DanmakuManager.resetManualMatch(serverUrl)
+                  selectedAnime = null
+                  episodeResults = emptyList()
+                },
+                enabled = enabled,
+              ) {
+                Text("恢复自动匹配")
+              }
+            }
+          }
+
+          if (matcherExpanded) {
+            HorizontalDivider()
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("输入番剧名称搜索") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+              )
+              Button(
+                onClick = {
+                  val kw = searchQuery.trim()
+                  if (kw.isEmpty()) return@Button
+                  scope.launch {
+                    searching = true
+                    searchError = null
+                    selectedAnime = null
+                    episodeResults = emptyList()
+                    DanmakuManager
+                      .searchAnimes(kw, serverUrl)
+                      .onSuccess { list ->
+                        searchResults = list
+                        if (list.isEmpty()) searchError = "未找到匹配番剧"
+                      }.onFailure { err ->
+                        searchError = err.message ?: "搜索失败"
+                      }
+                    searching = false
+                  }
+                },
+                enabled = enabled && !searching,
+              ) {
+                Text(if (searching) "搜索中" else "搜索")
+              }
+            }
+
+            if (!searchError.isNullOrBlank()) {
+              Text(
+                text = searchError!!,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+              )
+            }
+
+            if (searchResults.isNotEmpty()) {
+              Text(
+                text = "1. 选择番剧（共 ${searchResults.size} 个结果）",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              FlowRow(
+                modifier =
+                  Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 180.dp)
+                    .verticalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                searchResults.forEach { anime ->
+                  val yearSuffix = if (anime.year.isNotBlank()) " (${anime.year})" else ""
+                  val typeSuffix = if (anime.type.isNotBlank()) " · ${anime.type}" else ""
+                  FilterChip(
+                    selected = selectedAnime?.animeId == anime.animeId,
+                    onClick = {
+                      selectedAnime = anime
+                      scope.launch {
+                        loadingEpisodes = true
+                        searchError = null
+                        episodeResults = emptyList()
+                        DanmakuManager
+                          .getAnimeEpisodes(anime.animeId, serverUrl)
+                          .onSuccess { eps ->
+                            episodeResults = eps
+                            if (eps.isEmpty()) searchError = "该番剧暂无分集列表"
+                          }.onFailure { err ->
+                            searchError = err.message ?: "获取分集失败"
+                          }
+                        loadingEpisodes = false
+                      }
+                    },
+                    label = {
+                      Text(
+                        text = "${anime.title}$yearSuffix$typeSuffix",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    },
+                  )
+                }
+              }
+            }
+
+            val pickedAnime = selectedAnime
+            if (pickedAnime != null) {
+              if (!activeMeta?.folderKey.isNullOrBlank()) {
+                DanmakuToggleRow(
+                  label = "套用到同文件夹全部集数",
+                  checked = applyToFolder,
+                  enabled = enabled,
+                ) { applyToFolder = it }
+              }
+              if (loadingEpisodes) {
+                Text(
+                  text = "正在加载分集列表…",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              } else if (episodeResults.isNotEmpty()) {
+                val targetEp = activeMeta?.effectiveEpisode
+                Text(
+                  text = "2. 选择对应集数（点选后自动生成规范元数据并重载弹幕）",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                  modifier =
+                    Modifier
+                      .fillMaxWidth()
+                      .heightIn(max = 180.dp)
+                      .verticalScroll(rememberScrollState()),
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  episodeResults.forEach { ep ->
+                    val isCurrent = targetEp != null && ep.parsedNumber == targetEp
+                    FilterChip(
+                      selected = isCurrent,
+                      onClick = {
+                        DanmakuManager.applyManualMatch(
+                          anime = pickedAnime,
+                          episode = ep,
+                          applyToFolder = applyToFolder,
+                          serverOverride = serverUrl,
+                        )
+                        matcherExpanded = false
+                      },
+                      label = {
+                        Text(
+                          text = "第${ep.episodeNumber}集",
+                          maxLines = 1,
+                        )
+                      },
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Card 2: Real-time Visual & Motion Sliders (0ms instant response)
+      Card(
+        shape = rememberConnectedShape(2, 5, ConnectedLayout.Vertical),
         colors = panelCardsColors(),
       ) {
         Column(
@@ -266,9 +510,9 @@ fun DanmakuPanel(
         }
       }
 
-      // Card 2: Font picker + Filters & Typography toggles
+      // Card 3: Font picker + Filters & Typography toggles
       Card(
-        shape = rememberConnectedShape(2, 4, ConnectedLayout.Vertical),
+        shape = rememberConnectedShape(3, 5, ConnectedLayout.Vertical),
         colors = panelCardsColors(),
       ) {
         Column(
@@ -326,9 +570,9 @@ fun DanmakuPanel(
         }
       }
 
-      // Card 3: Custom server URL + Reset defaults
+      // Card 4: Custom server URL + Reset defaults
       Card(
-        shape = rememberConnectedShape(3, 4, ConnectedLayout.Vertical),
+        shape = rememberConnectedShape(4, 5, ConnectedLayout.Vertical),
         colors = panelCardsColors(),
       ) {
         Column(

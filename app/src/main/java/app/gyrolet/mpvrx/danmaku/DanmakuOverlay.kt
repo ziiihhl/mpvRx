@@ -580,21 +580,31 @@ private fun DanmakuOverlayActive(
   val mpvPosSec by PlaybackSession.propInt["time-pos"].collectAsState()
   val loadState by DanmakuManager.state.collectAsState()
 
+  val context = LocalContext.current
   val activePath =
     remember(sessionState.currentItem?.playableUri, sessionState.currentItem?.originalUri) {
       val playable = sessionState.currentItem?.playableUri
       val original = sessionState.currentItem?.originalUri
-      if (DanmakuManager.parseJellyfinStream(playable) != null) playable else original
+      when {
+        DanmakuManager.parseJellyfinStream(playable) != null -> playable
+        !original.isNullOrBlank() -> original
+        else -> playable
+      }
     }
+  val activeTitle = sessionState.currentItem?.title
 
-  LaunchedEffect(activePath, serverUrl) {
-    DanmakuManager.onPlaybackPathChanged(activePath, serverUrl)
+  LaunchedEffect(activePath, activeTitle, serverUrl) {
+    DanmakuManager.init(context)
+    DanmakuManager.onPlaybackPathChanged(
+      rawPath = activePath,
+      serverOverride = serverUrl,
+      displayTitle = activeTitle,
+    )
   }
 
   val loadedComments = (loadState as? DanmakuLoadState.Loaded)?.comments.orEmpty()
   if (loadedComments.isEmpty()) return
 
-  val context = LocalContext.current
   val density = LocalDensity.current
   val fontSizePx = with(density) { fontSizeSp.sp.toPx() }
   val strokeWidthPx = with(density) { strokeWidthDp.dp.toPx() }
