@@ -13,14 +13,20 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -40,10 +46,13 @@ import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.presentation.components.PlayerSheet
 import app.gyrolet.mpvrx.presentation.components.PlayerSheetSectionHeader
+import app.gyrolet.mpvrx.ui.components.AppSlider
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.VideoAspect
 import app.gyrolet.mpvrx.ui.player.controls.icon
+import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
+import app.gyrolet.mpvrx.ui.theme.connectedShape
 import app.gyrolet.mpvrx.ui.theme.spacing
 import app.gyrolet.mpvrx.presentation.components.AppTextField as OutlinedTextField
 
@@ -56,6 +65,9 @@ data class AspectRatio(
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun AspectRatioSheet(
+  dynamicCrop: Boolean,
+  cropAllowed: Boolean,
+  onDynamicCrop: (Boolean) -> Unit,
   currentMode: VideoAspect,
   currentRatio: Double?,
   customRatios: List<AspectRatio>,
@@ -63,6 +75,18 @@ fun AspectRatioSheet(
   onSelectRatio: (Double) -> Unit,
   onAddCustomRatio: (String, Double) -> Unit,
   onDeleteCustomRatio: (AspectRatio) -> Unit,
+  advancedZoomEnabled: Boolean = false,
+  videoScaleX: Float = 1f,
+  videoScaleY: Float = 1f,
+  onAdvancedZoomToggle: (Boolean) -> Unit = {},
+  onScaleXChange: (Float) -> Unit = {},
+  onScaleYChange: (Float) -> Unit = {},
+  onResetAdvancedZoom: () -> Unit = {},
+  videoPanX: Float = 0f,
+  videoPanY: Float = 0f,
+  onPanXChange: (Float) -> Unit = {},
+  onPanYChange: (Float) -> Unit = {},
+  panControlEnabled: Boolean = true,
   onDismissRequest: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -92,24 +116,20 @@ fun AspectRatioSheet(
           .padding(bottom = 8.dp),
     ) {
       PlayerSheetSectionHeader(stringResource(R.string.player_aspect_display_mode))
-      androidx.compose.foundation.layout.FlowRow(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        VideoAspect.entries.forEach { mode ->
-          InputChip(
-            selected = (currentRatio ?: -1.0) <= 0 && currentMode == mode,
-            onClick = { onSelectMode(mode) },
-            label = { Text(stringResource(mode.titleRes)) },
-            leadingIcon = { Icon(mode.icon(), contentDescription = null) },
-            colors =
-              androidx.compose.material3.InputChipDefaults.inputChipColors(
-                containerColor = playerSheetSelectionColor(false),
-                selectedContainerColor = playerSheetSelectionColor(true),
-                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-              ),
-          )
-        }
+      PlayerConnectedGrid(
+        count = VideoAspect.entries.size,
+        modifier = Modifier.padding(horizontal = 20.dp),
+        minCellWidth = 112.dp,
+      ) { index, shape ->
+        val mode = VideoAspect.entries[index]
+        PlayerConnectedOption(
+          shape = shape,
+          selected = (currentRatio ?: -1.0) <= 0 && currentMode == mode,
+          onClick = { onSelectMode(mode) },
+          label = { Text(stringResource(mode.titleRes)) },
+          leadingIcon = { Icon(mode.icon(), contentDescription = null) },
+
+        )
       }
 
       // Preset ratios
@@ -118,24 +138,20 @@ fun AspectRatioSheet(
           .stringResource(app.gyrolet.mpvrx.R.string.ui_presets),
       )
 
-      androidx.compose.foundation.layout.FlowRow(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        presetRatios.forEach { ratio ->
-          InputChip(
-            selected = currentRatio?.let { abs(it - ratio.ratio) < 0.01 } ?: false,
-            onClick = { onSelectRatio(ratio.ratio) },
-            label = { Text(ratio.label) },
-            leadingIcon = null,
-            colors =
-              androidx.compose.material3.InputChipDefaults.inputChipColors(
-                containerColor = playerSheetSelectionColor(false),
-                selectedContainerColor = playerSheetSelectionColor(true),
-                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-              ),
-          )
-        }
+      PlayerConnectedGrid(
+        count = presetRatios.size,
+        modifier = Modifier.padding(horizontal = 20.dp),
+        minCellWidth = 84.dp,
+      ) { index, shape ->
+        val ratio = presetRatios[index]
+        PlayerConnectedOption(
+          shape = shape,
+          selected = currentRatio?.let { abs(it - ratio.ratio) < 0.01 } ?: false,
+          onClick = { onSelectRatio(ratio.ratio) },
+          label = { Text(ratio.label) },
+          leadingIcon = null,
+
+        )
       }
 
       // Custom ratios
@@ -159,7 +175,7 @@ fun AspectRatioSheet(
                 androidx.compose.material3.InputChipDefaults.inputChipColors(
                   containerColor = playerSheetSelectionColor(false),
                   selectedContainerColor = playerSheetSelectionColor(true),
-                  selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                  selectedLabelColor = trackInk(true),
                 ),
               trailingIcon = {
                 Icon(
@@ -178,6 +194,200 @@ fun AspectRatioSheet(
         onAdd = onAddCustomRatio,
         modifier = Modifier.padding(top = MaterialTheme.spacing.medium),
       )
+
+      PlayerSheetSectionHeader(
+        title = stringResource(R.string.pref_section_advanced),
+        modifier = Modifier.padding(top = MaterialTheme.spacing.small),
+      )
+
+      PlaybackSwitchRow(
+        shape = connectedShape(0, 2, ConnectedLayout.Vertical),
+        horizontalInset = 20.dp,
+        label = stringResource(R.string.dynamic_crop),
+        checked = dynamicCrop && cropAllowed,
+        enabled = cropAllowed,
+        summary = stringResource(if (cropAllowed) R.string.dynamic_crop_summary else R.string.dynamic_crop_config),
+        onChange = onDynamicCrop,
+      )
+
+      PlaybackSwitchRow(
+        shape = connectedShape(1, 2, ConnectedLayout.Vertical),
+        horizontalInset = 20.dp,
+        label = stringResource(R.string.player_sheets_aspect_ratio_advanced_zoom_toggle),
+        checked = advancedZoomEnabled,
+        summary = stringResource(R.string.player_sheets_aspect_ratio_advanced_zoom_description),
+        onChange = onAdvancedZoomToggle,
+      )
+
+      if (advancedZoomEnabled) {
+        Spacer(modifier = Modifier.height(MaterialTheme.spacing.small))
+
+        StretchAxisControl(
+          label = stringResource(R.string.player_sheets_aspect_ratio_horizontal_zoom_value, videoScaleX),
+          value = videoScaleX,
+          onValueChange = onScaleXChange,
+          decreaseDescription =
+            stringResource(R.string.player_sheets_aspect_ratio_decrease_horizontal_zoom),
+          increaseDescription =
+            stringResource(R.string.player_sheets_aspect_ratio_increase_horizontal_zoom),
+          resetDescription =
+            stringResource(R.string.player_sheets_aspect_ratio_reset_horizontal_zoom),
+        )
+
+        Spacer(modifier = Modifier.height(MaterialTheme.spacing.small))
+
+        StretchAxisControl(
+          label = stringResource(R.string.player_sheets_aspect_ratio_vertical_zoom_value, videoScaleY),
+          value = videoScaleY,
+          onValueChange = onScaleYChange,
+          decreaseDescription =
+            stringResource(R.string.player_sheets_aspect_ratio_decrease_vertical_zoom),
+          increaseDescription =
+            stringResource(R.string.player_sheets_aspect_ratio_increase_vertical_zoom),
+          resetDescription =
+            stringResource(R.string.player_sheets_aspect_ratio_reset_vertical_zoom),
+        )
+
+        Spacer(modifier = Modifier.height(MaterialTheme.spacing.small))
+
+        StretchAxisControl(
+          label = stringResource(R.string.player_sheets_aspect_ratio_horizontal_position_value, videoPanX),
+          value = videoPanX,
+          onValueChange = onPanXChange,
+          decreaseDescription =
+            stringResource(R.string.player_sheets_aspect_ratio_decrease_horizontal_position),
+          increaseDescription =
+            stringResource(R.string.player_sheets_aspect_ratio_increase_horizontal_position),
+          resetDescription =
+            stringResource(R.string.player_sheets_aspect_ratio_reset_horizontal_position),
+          minValue = -ADVANCED_PAN_MAX,
+          maxValue = ADVANCED_PAN_MAX,
+          step = ADVANCED_PAN_STEP,
+          resetValue = 0f,
+          enabled = panControlEnabled,
+        )
+
+        Spacer(modifier = Modifier.height(MaterialTheme.spacing.small))
+
+        StretchAxisControl(
+          label = stringResource(R.string.player_sheets_aspect_ratio_vertical_position_value, videoPanY),
+          value = videoPanY,
+          onValueChange = onPanYChange,
+          decreaseDescription =
+            stringResource(R.string.player_sheets_aspect_ratio_decrease_vertical_position),
+          increaseDescription =
+            stringResource(R.string.player_sheets_aspect_ratio_increase_vertical_position),
+          resetDescription =
+            stringResource(R.string.player_sheets_aspect_ratio_reset_vertical_position),
+          minValue = -ADVANCED_PAN_MAX,
+          maxValue = ADVANCED_PAN_MAX,
+          step = ADVANCED_PAN_STEP,
+          resetValue = 0f,
+          enabled = panControlEnabled,
+        )
+
+        if (videoScaleX != 1f || videoScaleY != 1f || videoPanX != 0f || videoPanY != 0f) {
+          Button(
+            onClick = onResetAdvancedZoom,
+            modifier =
+              Modifier
+                .padding(horizontal = 20.dp)
+                .padding(top = MaterialTheme.spacing.small),
+          ) {
+            Text(
+              text = stringResource(R.string.player_sheets_aspect_ratio_reset_advanced_zoom),
+              style = MaterialTheme.typography.labelMedium,
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+private const val ADVANCED_ZOOM_MIN = 0.5f
+private const val ADVANCED_ZOOM_MAX = 2.0f
+private const val ADVANCED_ZOOM_STEP = 0.05f
+private const val ADVANCED_PAN_MAX = 600f
+private const val ADVANCED_PAN_STEP = 10f
+
+/** One axis (Rex AdvancedZoomAxisControl): label, reset, − slider +). */
+@Composable
+private fun StretchAxisControl(
+  label: String,
+  value: Float,
+  onValueChange: (Float) -> Unit,
+  decreaseDescription: String,
+  increaseDescription: String,
+  resetDescription: String,
+  modifier: Modifier = Modifier,
+  minValue: Float = ADVANCED_ZOOM_MIN,
+  maxValue: Float = ADVANCED_ZOOM_MAX,
+  step: Float = ADVANCED_ZOOM_STEP,
+  resetValue: Float = 1f,
+  enabled: Boolean = true,
+) {
+  Column(
+    modifier = modifier.fillMaxWidth().padding(horizontal = 20.dp),
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Text(text = label, style = MaterialTheme.typography.bodyMedium)
+
+      if (value != resetValue) {
+        IconButton(
+          onClick = { onValueChange(resetValue) },
+          enabled = enabled,
+          modifier = Modifier.size(24.dp),
+        ) {
+          Icon(
+            Icons.RoundedFilled.Refresh,
+            contentDescription = resetDescription,
+            modifier = Modifier.size(16.dp),
+          )
+        }
+      }
+    }
+
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.small),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      FilledTonalIconButton(
+        onClick = { onValueChange((value - step).coerceAtLeast(minValue)) },
+        enabled = enabled,
+        modifier = Modifier.size(36.dp),
+      ) {
+        Icon(
+          Icons.RoundedFilled.Remove,
+          contentDescription = decreaseDescription,
+          modifier = Modifier.size(18.dp),
+        )
+      }
+
+      AppSlider(
+        value = value.coerceIn(minValue, maxValue),
+        onValueChange = onValueChange,
+        valueRange = minValue..maxValue,
+        enabled = enabled,
+        modifier = Modifier.weight(1f),
+      )
+
+      FilledTonalIconButton(
+        onClick = { onValueChange((value + step).coerceAtMost(maxValue)) },
+        enabled = enabled,
+        modifier = Modifier.size(36.dp),
+      ) {
+        Icon(
+          Icons.RoundedFilled.Add,
+          contentDescription = increaseDescription,
+          modifier = Modifier.size(18.dp),
+        )
+      }
     }
   }
 }

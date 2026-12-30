@@ -13,6 +13,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Process
 import android.provider.OpenableColumns
 import android.text.format.Formatter
 import androidx.activity.compose.setContent
@@ -63,6 +64,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -94,9 +96,12 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.domain.media.model.Video
+import app.gyrolet.mpvrx.preferences.AdvancedPreferences
 import app.gyrolet.mpvrx.preferences.AppearancePreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
 import app.gyrolet.mpvrx.presentation.components.ConnectedInfoStatCard
+import app.gyrolet.mpvrx.ui.liquidglass.LocalPlayerGlassSurfaceActive
+import app.gyrolet.mpvrx.ui.liquidglass.playerGlassContainerColor
 import app.gyrolet.mpvrx.ui.browser.dialogs.VideoCompressorOverlay
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
@@ -116,7 +121,10 @@ import app.gyrolet.mpvrx.utils.logging.Log
 import app.gyrolet.mpvrx.utils.media.MediaArtwork
 import app.gyrolet.mpvrx.utils.media.MediaArtworkOps
 import app.gyrolet.mpvrx.utils.media.MediaInfoOps
+import app.gyrolet.mpvrx.utils.media.MediaInfoExportPolicy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.android.ext.android.inject
@@ -610,24 +618,84 @@ internal object MediaInfoDetails {
         imageSections
       }
 
-    // Determine available tabs
+    // The 32-bit framework report cannot enumerate every subtitle codec or any
+    // attachment. Discover the real file inventory once as the report opens, even
+    // when there is no existing Subtitles/Other tab to trigger a lazy probe.
+    // Full MediaInfo reports retain the existing lazy probe, and snapshots never probe.
+    val canProbeExports = !playbackSnapshot && fileUri?.scheme in setOf("file", "content")
+    val frameworkFallback = !Process.is64Bit()
+    var requestedTab by rememberSaveable(fileUri, fileName) { mutableStateOf(InfoTab.OVERVIEW) }
+    val shouldProbe = canProbeExports && (frameworkFallback ||
+      requestedTab == InfoTab.SUBTITLES && subtitleSections.isNotEmpty() ||
+      requestedTab == InfoTab.OTHER && (otherSections.isNotEmpty() || attachmentNames.isNotEmpty()))
+    val embeddedExports by produceState<Pair<Uri, List<MediaInfoOps.EmbeddedExport>>?>(null, fileUri, shouldProbe) {
+      value = null
+      if (shouldProbe && fileUri != null) value = fileUri to MediaInfoOps.listEmbeddedExports(context, fileUri)
+    }
+    val exports = embeddedExports?.takeIf { canProbeExports && it.first == fileUri }?.second.orEmpty()
+    val subtitleExports = exports.filter { it.isSubtitle }
+    val attachmentExports = exports.filter { it.isAttachment }
+    val fallbackSubtitles = if (frameworkFallback) {
+      MediaInfoExportPolicy.fallbackSubtitleExports(exports, subtitleSections.size)
+    } else emptyList()
+    val fallbackAttachments = if (frameworkFallback) {
+      MediaInfoExportPolicy.fallbackAttachmentExports(exports, attachmentNames)
+    } else emptyList()
+    val shownSubtitles = if (fallbackSubtitles.isNotEmpty()) {
+      fallbackSubtitles.map { entry ->
+        InfoSection("Text", MediaInfoExportPolicy.subtitleExportProperties(entry))
+      }
+    } else subtitleSections
+    val shownAttachments = if (fallbackAttachments.isNotEmpty()) {
+      fallbackAttachments.map { entry -> entry.name.ifBlank { MediaInfoExportPolicy.exportBaseName(fileName, entry) + "." + entry.extension } }
+    } else attachmentNames
+
+    // Artwork and the fallback inventory can add tabs after the report appears.
     val availableTabs =
-      remember(sections, currentArtwork != null) {
+      remember(sections, currentArtwork != null, shownSubtitles.isNotEmpty(), shownAttachments.isNotEmpty()) {
         buildList {
           add(InfoTab.OVERVIEW)
           if (videoSections.isNotEmpty()) add(InfoTab.VIDEO)
           if (audioSections.isNotEmpty()) add(InfoTab.AUDIO)
-          if (subtitleSections.isNotEmpty()) add(InfoTab.SUBTITLES)
+          if (shownSubtitles.isNotEmpty()) add(InfoTab.SUBTITLES)
           if (imageSections.isNotEmpty() || currentArtwork != null) add(InfoTab.IMAGE)
           if (menuSections.isNotEmpty()) add(InfoTab.CHAPTERS)
-          if (otherSections.isNotEmpty() || attachmentNames.isNotEmpty()) add(InfoTab.OTHER)
+          if (otherSections.isNotEmpty() || shownAttachments.isNotEmpty()) add(InfoTab.OTHER)
           add(InfoTab.RAW)
         }
       }
 
-    // Artwork discovery can add a tab after the report is already visible.
-    var requestedTab by rememberSaveable(fileUri, fileName) { mutableStateOf(InfoTab.OVERVIEW) }
     val selectedTab = requestedTab.takeIf { it in availableTabs } ?: InfoTab.OVERVIEW
+    val advancedPreferences = koinInject<AdvancedPreferences>()
+    val scope = rememberCoroutineScope()
+    var activeExport by remember(fileUri) { mutableStateOf<Int?>(null) }
+    var exportJob by remember(fileUri) { mutableStateOf<Job?>(null) }
+    DisposableEffect(fileUri) { onDispose { exportJob?.cancel() } }
+
+    fun extract(entry: MediaInfoOps.EmbeddedExport) {
+      val source = fileUri ?: return
+      if (activeExport != null || !entry.canExport) return
+      activeExport = entry.index
+      exportJob = scope.launch {
+        try {
+          val saved = MediaInfoOps.exportEmbeddedMedia(context, source, fileName, entry, advancedPreferences.mpvConfStorageUri.get())
+          Toast.success(context, context.getString(R.string.media_info_export_saved, saved))
+        } catch (cancellation: CancellationException) {
+          throw cancellation
+        } catch (_: MediaInfoOps.ExportConfigurationRequired) {
+          Toast.error(context, context.getString(R.string.debug_logs_config_required))
+        } catch (error: Exception) {
+          Log.w("MediaInfo", "Media export failed", error)
+          Toast.error(context, context.getString(R.string.media_info_export_failed))
+        } catch (error: UnsatisfiedLinkError) {
+          Log.w("MediaInfo", "Media export unavailable", error)
+          Toast.error(context, context.getString(R.string.media_info_export_failed))
+        } finally {
+          activeExport = null
+        }
+      }
+    }
+
     // Let the gap scroll away so content clips at the sheet's header divider.
     val contentTopPadding = if (inPlayer) 8.dp else 0.dp
 
@@ -653,7 +721,7 @@ internal object MediaInfoDetails {
               sections,
               videoSections.size,
               audioSections.size,
-              subtitleSections.size,
+              shownSubtitles.size,
               menuSections.firstOrNull()?.properties?.size ?: 0,
               filePath,
               fileHistory,
@@ -662,7 +730,24 @@ internal object MediaInfoDetails {
             )
           InfoTab.VIDEO -> StreamTabContent(videoSections, "Video Stream", contentTopPadding)
           InfoTab.AUDIO -> StreamTabContent(audioSections, "Audio Stream", contentTopPadding)
-          InfoTab.SUBTITLES -> StreamTabContent(subtitleSections, "Subtitle Track", contentTopPadding)
+          InfoTab.SUBTITLES -> StreamTabContent(
+            shownSubtitles,
+            "Subtitle Track",
+            contentTopPadding,
+            exportAction = { index, section, tint ->
+              val reportId = section.properties.firstOrNull { it.first.equals("ID", ignoreCase = true) }?.second?.toIntOrNull()
+              // Matroska's FFmpeg stream IDs may be zero. Only fall back to the track ordinal
+              // for a complete file report when both demuxers see the same subtitle count.
+              val item = if (fallbackSubtitles.isNotEmpty()) {
+                fallbackSubtitles.getOrNull(index)
+              } else {
+                MediaInfoExportPolicy.matchSubtitleExport(subtitleExports, subtitleSections.size, index, reportId)
+              }
+              if (item != null && item.canExport) {
+                MediaExportButton(item.index == activeExport, activeExport == null, tint) { extract(item) }
+              }
+            },
+          )
           InfoTab.IMAGE ->
             StreamTabContent(
               displayedImageSections,
@@ -681,7 +766,21 @@ internal object MediaInfoDetails {
                 },
             )
           InfoTab.CHAPTERS -> ChaptersTabContent(menuSections, contentTopPadding)
-          InfoTab.OTHER -> OtherTabContent(otherSections, attachmentNames, contentTopPadding)
+          InfoTab.OTHER -> OtherTabContent(
+            otherSections,
+            shownAttachments,
+            contentTopPadding,
+            attachmentAction = { index, name ->
+              val item = if (fallbackAttachments.isNotEmpty()) {
+                fallbackAttachments.getOrNull(index)
+              } else {
+                MediaInfoExportPolicy.matchAttachmentExport(attachmentExports, attachmentNames, index, name)
+              }
+              if (item != null && item.canExport) {
+                MediaExportButton(item.index == activeExport, activeExport == null, MaterialTheme.colorScheme.onSurface) { extract(item) }
+              }
+            },
+          )
           InfoTab.RAW -> RawTabContent(fullMediaInfoText, sectionCount = sections.size, topPadding = contentTopPadding)
         }
       }
@@ -704,21 +803,25 @@ internal object MediaInfoDetails {
               tokens = AppConnectedControlShapeTokens,
             )
           val isSelected = selectedTab == tab
+          val frostedGlass = LocalPlayerGlassSurfaceActive.current
           val containerColor by animateColorAsState(
             targetValue =
-              if (isSelected) {
-                MaterialTheme.colorScheme.primary
-              } else {
-                MaterialTheme.colorScheme.surfaceVariant
-                  .copy(
-                    alpha = 0.45f,
-                  )
+              when {
+                frostedGlass && isSelected -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
+                frostedGlass -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
+                isSelected -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
               },
             label = "TabContainerColor",
           )
           val contentColor by animateColorAsState(
             targetValue =
-              if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+              when {
+                frostedGlass && isSelected -> MaterialTheme.colorScheme.onSurface
+                frostedGlass -> MaterialTheme.colorScheme.onSurfaceVariant
+                isSelected -> MaterialTheme.colorScheme.onPrimary
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+              },
             label = "TabContentColor",
           )
 
@@ -727,6 +830,15 @@ internal object MediaInfoDetails {
             color = containerColor,
             contentColor = contentColor,
             shape = tabShape,
+            border =
+              if (frostedGlass) {
+                BorderStroke(
+                  1.dp,
+                  MaterialTheme.colorScheme.onSurface.copy(alpha = if (isSelected) 0.34f else 0.12f),
+                )
+              } else {
+                null
+              },
             modifier =
               Modifier
                 .semantics { selected = isSelected }
@@ -769,7 +881,14 @@ internal object MediaInfoDetails {
   @Composable
   private fun ExpressiveInfoCard(
     modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    containerColor: Color =
+      playerGlassContainerColor(
+        if (LocalPlayerGlassSurfaceActive.current) {
+          MaterialTheme.colorScheme.surfaceContainerHigh
+        } else {
+          MaterialTheme.colorScheme.surfaceContainerLow
+        },
+      ),
     shape: Shape = MaterialTheme.shapes.extraLarge,
     content: @Composable ColumnScope.() -> Unit,
   ) {
@@ -817,11 +936,22 @@ internal object MediaInfoDetails {
       horizontalArrangement = Arrangement.spacedBy(8.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
+      val frostedGlass = LocalPlayerGlassSurfaceActive.current
       chips.forEach { label ->
         Surface(
           shape = RoundedCornerShape(12.dp),
-          color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-          contentColor = MaterialTheme.colorScheme.primary,
+          color =
+            if (frostedGlass) {
+              MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
+            } else {
+              MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+            },
+          contentColor =
+            if (frostedGlass) {
+              MaterialTheme.colorScheme.onSurface
+            } else {
+              MaterialTheme.colorScheme.primary
+            },
         ) {
           Text(
             text = label,
@@ -920,9 +1050,15 @@ internal object MediaInfoDetails {
           .padding(top = topPadding, bottom = 24.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+      val frostedGlass = LocalPlayerGlassSurfaceActive.current
       ExpressiveInfoCard(
         modifier = Modifier.fillMaxWidth(),
-        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+        containerColor =
+          if (frostedGlass) {
+            playerGlassContainerColor(MaterialTheme.colorScheme.surfaceContainerHigh)
+          } else {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+          },
       ) {
         Row(
           modifier = Modifier.fillMaxWidth().padding(20.dp),
@@ -931,8 +1067,18 @@ internal object MediaInfoDetails {
         ) {
           Surface(
             shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-            contentColor = MaterialTheme.colorScheme.primary,
+            color =
+              if (frostedGlass) {
+                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
+              } else {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+              },
+            contentColor =
+              if (frostedGlass) {
+                MaterialTheme.colorScheme.onSurface
+              } else {
+                MaterialTheme.colorScheme.primary
+              },
           ) {
             Box(modifier = Modifier.size(60.dp), contentAlignment = Alignment.Center) {
               Icon(
@@ -959,12 +1105,20 @@ internal object MediaInfoDetails {
       }
 
       if (formatBadges.isNotEmpty()) {
-        val background = MaterialTheme.colorScheme.surfaceContainerLow
+        val background =
+          if (frostedGlass) {
+            playerGlassContainerColor(MaterialTheme.colorScheme.surfaceContainerHigh)
+          } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+          }
         Surface(shape = MaterialTheme.shapes.large, color = background) {
           MediaFormatBadges(
             badges = formatBadges,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            background = background,
+            // Luminance is read from the opaque theme surface: the frosted surface colour is
+            // translucent, so its own luminance would misjudge the badge variant in light mode.
+            background =
+              if (frostedGlass) MaterialTheme.colorScheme.surfaceContainerHigh else background,
             colorize = colorizeBadges,
             rowSpacing = 8.dp,
           )
@@ -1138,7 +1292,12 @@ internal object MediaInfoDetails {
                 androidx.compose.ui.res
                   .stringResource(app.gyrolet.mpvrx.R.string.ui_media_tracks_summary),
               style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-              color = MaterialTheme.colorScheme.primary,
+              color =
+                if (frostedGlass) {
+                  MaterialTheme.colorScheme.onSurface
+                } else {
+                  MaterialTheme.colorScheme.primary
+                },
             )
 
             Row(
@@ -1228,9 +1387,15 @@ internal object MediaInfoDetails {
     icon: app.gyrolet.mpvrx.ui.icons.AppIcon,
     color: Color,
   ) {
+    val frostedGlass = LocalPlayerGlassSurfaceActive.current
     Surface(
       shape = MaterialTheme.shapes.large,
-      color = MaterialTheme.colorScheme.surfaceContainerLow,
+      color =
+        if (frostedGlass) {
+          playerGlassContainerColor(MaterialTheme.colorScheme.surfaceContainerHigh)
+        } else {
+          MaterialTheme.colorScheme.surfaceContainerLow
+        },
       contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
       Row(
@@ -1240,10 +1405,20 @@ internal object MediaInfoDetails {
       ) {
         Surface(
           shape = MaterialTheme.shapes.medium,
-          color = color.copy(alpha = 0.12f),
+          color =
+            if (frostedGlass) {
+              MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
+            } else {
+              color.copy(alpha = 0.12f)
+            },
         ) {
           Box(modifier = Modifier.size(32.dp), contentAlignment = Alignment.Center) {
-            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp), tint = color)
+            Icon(
+              imageVector = icon,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+              tint = if (frostedGlass) MaterialTheme.colorScheme.onSurface else color,
+            )
           }
         }
         Text(
@@ -1251,6 +1426,22 @@ internal object MediaInfoDetails {
           style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
         )
       }
+    }
+  }
+
+  @Composable
+  private fun MediaExportButton(saving: Boolean, enabled: Boolean, tint: Color, onClick: () -> Unit) {
+    FilledTonalIconButton(
+      onClick = onClick,
+      enabled = enabled,
+      modifier = Modifier.size(40.dp).tvFocusHighlight(MaterialTheme.shapes.medium),
+      colors = IconButtonDefaults.filledTonalIconButtonColors(
+        containerColor = tint.copy(alpha = 0.12f),
+        contentColor = tint,
+      ),
+    ) {
+      if (saving) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = tint)
+      else Icon(Icons.RoundedFilled.Download, stringResource(R.string.media_info_export), Modifier.size(18.dp), tint = tint)
     }
   }
 
@@ -1263,13 +1454,13 @@ internal object MediaInfoDetails {
     headerTextColor: Color,
     properties: List<Pair<String, String>>,
     modifier: Modifier = Modifier,
+    exportAction: (@Composable () -> Unit)? = null,
   ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     ExpressiveInfoCard(
       modifier = modifier.fillMaxWidth(),
-      containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
       Column {
         // High-contrast semantic header instead of another near-identical dark surface.
@@ -1321,6 +1512,7 @@ internal object MediaInfoDetails {
             }
           }
 
+          exportAction?.invoke()
           Box(
             modifier =
               Modifier
@@ -1436,6 +1628,7 @@ internal object MediaInfoDetails {
     streamTypeLabel: String,
     topPadding: Dp,
     header: (@Composable () -> Unit)? = null,
+    exportAction: (@Composable (Int, InfoSection, Color) -> Unit)? = null,
   ) {
     Column(
       modifier =
@@ -1489,6 +1682,7 @@ internal object MediaInfoDetails {
           headerBgColor = headerBgColor,
           headerTextColor = headerTextColor,
           properties = section.properties,
+          exportAction = exportAction?.let { action -> @Composable { action(index, section, headerTextColor) } },
         )
       }
     }
@@ -1736,6 +1930,7 @@ internal object MediaInfoDetails {
     sections: List<InfoSection>,
     attachments: List<String>,
     topPadding: Dp,
+    attachmentAction: (@Composable (Int, String) -> Unit)? = null,
   ) {
     Column(
       modifier =
@@ -1771,8 +1966,12 @@ internal object MediaInfoDetails {
                     shape = shape,
                     color = mediaInfoDetailContainerColor(),
                   ) {
-                    Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                      PropertyRow("#${index + 1}", name)
+                    Row(
+                      modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      Box(Modifier.weight(1f)) { PropertyRow("#${index + 1}", name) }
+                      attachmentAction?.invoke(index, name)
                     }
                   }
                 }
@@ -1808,6 +2007,7 @@ internal object MediaInfoDetails {
     val context = LocalContext.current
     val lines = remember(rawText) { rawText.lines() }
     val colors = MaterialTheme.colorScheme
+    val frostedGlass = LocalPlayerGlassSurfaceActive.current
 
     SelectionContainer {
       LazyColumn(
@@ -1815,7 +2015,13 @@ internal object MediaInfoDetails {
           Modifier
             .fillMaxSize()
             .clip(MaterialTheme.shapes.extraLarge)
-            .background(colors.surfaceContainerLow),
+            .background(
+              if (frostedGlass) {
+                playerGlassContainerColor(colors.surfaceContainerHigh)
+              } else {
+                colors.surfaceContainerLow
+              },
+            ),
         contentPadding = PaddingValues(top = topPadding, bottom = 8.dp),
       ) {
         item(contentType = "summary") {
@@ -1823,8 +2029,13 @@ internal object MediaInfoDetails {
             Surface(
               modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
               shape = MaterialTheme.shapes.extraLarge,
-              color = colors.primaryContainer,
-              contentColor = colors.onPrimaryContainer,
+              color =
+                if (frostedGlass) {
+                  playerGlassContainerColor(colors.surfaceContainerHigh, selected = true)
+                } else {
+                  colors.primaryContainer
+                },
+              contentColor = if (frostedGlass) colors.onSurface else colors.onPrimaryContainer,
             ) {
               Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),

@@ -85,6 +85,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -120,6 +121,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import app.gyrolet.mpvrx.R
+import app.gyrolet.mpvrx.presentation.components.LocalPlaybackSheets
 import app.gyrolet.mpvrx.domain.torrent.TorrentStreamingState
 import app.gyrolet.mpvrx.preferences.AdvancedPreferences
 import app.gyrolet.mpvrx.preferences.AiPreferences
@@ -139,10 +141,14 @@ import app.gyrolet.mpvrx.ui.components.SwipeDismissibleToast
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.liquidglass.AdaptiveControlsContainer
+import app.gyrolet.mpvrx.ui.liquidglass.LiquidGlassPlayerKind
 import app.gyrolet.mpvrx.ui.liquidglass.LiquidPillButton
+import app.gyrolet.mpvrx.ui.liquidglass.LocalGlassSettings
 import app.gyrolet.mpvrx.ui.liquidglass.LocalKyantPlayerBackdrop
+import app.gyrolet.mpvrx.ui.liquidglass.LocalLiquidGlassPlayerKind
 import app.gyrolet.mpvrx.ui.liquidglass.LocalPlayerHdrOutputEnabled
 import app.gyrolet.mpvrx.ui.liquidglass.LocalPlayerLiquidGlassActive
+import app.gyrolet.mpvrx.ui.liquidglass.collectGlassSettings
 import app.gyrolet.mpvrx.ui.player.ControlsAnimationStyle
 import app.gyrolet.mpvrx.ui.player.DeclaredPlaybackMediaKind
 import app.gyrolet.mpvrx.ui.player.Decoder.Companion.getDecoderFromValue
@@ -173,8 +179,10 @@ import app.gyrolet.mpvrx.ui.player.controls.components.MultipleSpeedPlayerUpdate
 import app.gyrolet.mpvrx.ui.player.controls.components.PlaybackFormatBadgeRow
 import app.gyrolet.mpvrx.ui.player.controls.components.ResumeAvailablePlayerUpdate
 import app.gyrolet.mpvrx.ui.player.controls.components.ResumedFromPlayerUpdate
+import app.gyrolet.mpvrx.ui.player.controls.components.ScrollInProgressTracker
 import app.gyrolet.mpvrx.ui.player.controls.components.SeekbarWithTimers
 import app.gyrolet.mpvrx.ui.player.controls.components.TextPlayerUpdate
+import app.gyrolet.mpvrx.ui.player.controls.components.TrackScrollInProgress
 import app.gyrolet.mpvrx.ui.player.controls.components.VolumeSlider
 import app.gyrolet.mpvrx.ui.player.controls.components.asPlayerButtonBackground
 import app.gyrolet.mpvrx.ui.player.controls.components.playerButtonContentColor
@@ -184,6 +192,7 @@ import app.gyrolet.mpvrx.ui.player.controls.components.sheets.toFixed
 import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusHighlight
 import app.gyrolet.mpvrx.ui.player.controls.components.tvInitialFocus
 import app.gyrolet.mpvrx.ui.player.declaredMediaKind
+import app.gyrolet.mpvrx.ui.player.isNativeHdrSource
 import app.gyrolet.mpvrx.ui.player.shouldUseTextureRendering
 import app.gyrolet.mpvrx.ui.theme.AppMotion
 import app.gyrolet.mpvrx.ui.theme.playerRippleConfiguration
@@ -227,7 +236,9 @@ internal fun AudioPlayerScreen(
 ) {
   val playerPreferences = koinInject<PlayerPreferences>()
   val appearancePreferences = koinInject<AppearancePreferences>()
-  val enableLiquidGlass by appearancePreferences.liquidGlassEnabled.collectAsState()
+  val audioLiquidGlassEnabled by appearancePreferences.liquidGlassEnabled.collectAsState()
+  val liquidGlassInAudioPlayer by appearancePreferences.liquidGlassInAudioPlayer.collectAsState()
+  val enableLiquidGlass = audioLiquidGlassEnabled && liquidGlassInAudioPlayer
   val playbackQueue by PlaybackSession.queue.collectAsStateWithLifecycle()
   val activity = LocalActivity.current
   val currentPlaybackItem = playbackQueue.currentItem
@@ -328,34 +339,44 @@ internal fun AudioPlayerScreen(
   // Only sheets and panels sample this layer; the controls would otherwise sample themselves.
   val audioBackdrop = rememberLayerBackdrop()
   Box(modifier = modifier.fillMaxSize()) {
-    AudioPlayerControls(
-      viewModel = viewModel,
-      mediaTitle = mediaTitle,
-      onBackPress = onBackPress,
-      onOpenSheet = onOpenSheet,
-      onOpenPanel = onOpenPanel,
-      onSwitchToVideo = {
-        if (inAppSheet != null && activity != null) {
-          val intent =
-            Intent(activity, PlayerActivity::class.java).apply {
-              action = MediaPlaybackService.ACTION_OPEN_PLAYER
-              putExtra("is_audio", true)
-              putExtra("internal_launch", true)
-              putExtra(PlayerActivity.EXTRA_PLAYER_PRESENTATION_VIDEO, true)
-              flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-          activity.startActivity(intent)
-        } else {
-          viewModel.setAudioPlayerPresentation(false)
-        }
-      },
-      modifier = if (enableLiquidGlass) Modifier.layerBackdrop(audioBackdrop) else Modifier,
-      sheetBackdrop = audioBackdrop.takeIf { enableLiquidGlass },
-      inAppSheet = inAppSheet,
-    )
+    CompositionLocalProvider(
+      LocalLiquidGlassPlayerKind provides LiquidGlassPlayerKind.Audio,
+      // Music player keeps the old bottom-sheet presentation; the right-side playback
+      // overlay rail is video-only.
+      LocalPlayerLiquidGlassActive provides enableLiquidGlass,
+      LocalKyantPlayerBackdrop provides audioBackdrop.takeIf { enableLiquidGlass },
+    ) {
+      AudioPlayerControls(
+        viewModel = viewModel,
+        mediaTitle = mediaTitle,
+        onBackPress = onBackPress,
+        onOpenSheet = onOpenSheet,
+        onOpenPanel = onOpenPanel,
+        onSwitchToVideo = {
+          if (inAppSheet != null && activity != null) {
+            val intent =
+              Intent(activity, PlayerActivity::class.java).apply {
+                action = MediaPlaybackService.ACTION_OPEN_PLAYER
+                putExtra("is_audio", true)
+                putExtra("internal_launch", true)
+                putExtra(PlayerActivity.EXTRA_PLAYER_PRESENTATION_VIDEO, true)
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+              }
+            activity.startActivity(intent)
+          } else {
+            viewModel.setAudioPlayerPresentation(false)
+          }
+        },
+        modifier = if (enableLiquidGlass) Modifier.layerBackdrop(audioBackdrop) else Modifier,
+        sheetBackdrop = audioBackdrop.takeIf { enableLiquidGlass },
+        inAppSheet = inAppSheet,
+      )
+    }
 
     CompositionLocalProvider(
       LocalKyantPlayerBackdrop provides audioBackdrop.takeIf { enableLiquidGlass },
+      LocalLiquidGlassPlayerKind provides LiquidGlassPlayerKind.Audio,
+      LocalPlayerLiquidGlassActive provides enableLiquidGlass,
     ) {
       PlayerSheets(
         viewModel = viewModel,
@@ -431,7 +452,10 @@ fun PlayerControls(
   val aiEnabled by aiPreferences.enabled.collectAsState()
   val realtimeSubsEnabled by aiPreferences.realtimeSubsEnabled.collectAsState()
   val liquidGlassPreference by appearancePreferences.liquidGlassEnabled.collectAsState()
+  val glassInAudio by appearancePreferences.liquidGlassInAudioPlayer.collectAsState()
+  val liquidGlassInVideoPlayer by appearancePreferences.liquidGlassInVideoPlayer.collectAsState()
   val liquidGlassInHdr by appearancePreferences.liquidGlassInHdr.collectAsState()
+  val sourceGamma by PlaybackSession.propString["video-params/gamma"].collectAsStateWithLifecycle()
   val hdrOutputPreference by koinInject<DecoderPreferences>().hdrScreenOutput.collectAsState()
   val mediaCodecEmbedPreference by koinInject<DecoderPreferences>().mediaCodecEmbed.collectAsState()
   // Glass needs the video on the Compose-recordable renderer, so this mirrors the renderer choice.
@@ -439,8 +463,8 @@ fun PlayerControls(
   // mpv.conf), every player control uses its regular form, exactly as with Liquid Glass off.
   val videoLiquidGlass =
     shouldUseTextureRendering(
-      liquidGlass = liquidGlassPreference,
-      hdrOutput = hdrOutputPreference,
+      liquidGlass = liquidGlassPreference && liquidGlassInVideoPlayer,
+      hdrOutput = hdrOutputPreference || isNativeHdrSource(sourceGamma),
       liquidGlassInHdr = liquidGlassInHdr,
       mediaCodecEmbed = mediaCodecEmbedPreference,
     )
@@ -460,7 +484,6 @@ fun PlayerControls(
   val showSystemNavigationBar = navigationBarRequested || WindowInsets.areNavigationBarsVisible
   val showControlsDrawer by playerPreferences.showControlsDrawer.collectAsState()
   val controlsShown by viewModel.controlsShown.collectAsState()
-  val controlsInteractionEpoch by viewModel.controlsInteractionEpoch.collectAsState()
   val tvPlayFocusRequester = rememberTvInitialFocusRequester(enabled = controlsShown)
   val statisticsPage by advancedPreferences.enabledStatisticsPage.collectAsState()
   val areControlsLocked by viewModel.areControlsLocked.collectAsState()
@@ -483,9 +506,6 @@ fun PlayerControls(
     } else {
       currentQueueItem?.durationSeconds?.takeIf { it > 0 }?.toFloat() ?: 0f
     }
-  val seekState by viewModel.seekState.collectAsState()
-  val brightness by viewModel.currentBrightness.collectAsState()
-  val doubleTapSeekAmount = seekState.amount
   val showDoubleTapOvals by playerPreferences.showDoubleTapOvals.collectAsState()
   val showSeekTime by playerPreferences.showSeekTimeWhileSeeking.collectAsState()
   val doubleTapSeekAreaWidth by gesturePreferences.doubleTapSeekAreaWidth.collectAsState()
@@ -542,7 +562,19 @@ fun PlayerControls(
   // mpv can remain "seeking" until its cache refills. Only active scrubbing suppresses the spinner;
   // a real cache wait stays visible even when the controls have faded out.
   val showBufferingIndicator = bufferingState.visible
-  var resetControlsTimestamp by remember { mutableStateOf(0L) }
+  // Held as a State object (never read in this root scope): every button tap writes it, and the
+  // auto-hide effect in PlayerAutoHideControlsEffect is the only reader, so taps no longer
+  // recompose this entire controls tree.
+  val resetControlsTimestamp = remember { mutableLongStateOf(0L) }
+  // Scrolling a controls row must hold the auto-hide timer: a drag (and its fling) emits no
+  // click, so it never bumped resetControlsTimestamp and the bar faded out mid-scroll (#1119).
+  val controlsBarScrollTracker = remember { ScrollInProgressTracker() }
+  val leftCustomButtonsScrollState = rememberScrollState()
+  val rightCustomButtonsScrollState = rememberScrollState()
+  val portraitCustomButtonsScrollState = rememberScrollState()
+  TrackScrollInProgress(leftCustomButtonsScrollState, controlsBarScrollTracker)
+  TrackScrollInProgress(rightCustomButtonsScrollState, controlsBarScrollTracker)
+  TrackScrollInProgress(portraitCustomButtonsScrollState, controlsBarScrollTracker)
   val configuredDecoder by PlaybackSession.propString["hwdec"].collectAsStateWithLifecycle()
   val activeDecoder by PlaybackSession.propString["hwdec-current"].collectAsStateWithLifecycle()
   val decoder =
@@ -638,7 +670,8 @@ fun PlayerControls(
     return
   }
   // Audio here shows album art from its own layer, which glass samples without a video renderer.
-  val enableLiquidGlass = if (defaultAudioPlayer) liquidGlassPreference else videoLiquidGlass
+  val enableLiquidGlass =
+    if (defaultAudioPlayer) liquidGlassPreference && glassInAudio else videoLiquidGlass
 
   val playerActivity = LocalActivity.current as PlayerActivity
   val configuration = LocalConfiguration.current
@@ -705,7 +738,9 @@ fun PlayerControls(
     when (button) {
       PlayerButton.VIDEO_QUALITY -> showVideoQualitySelector
       PlayerButton.CURRENT_CHAPTER -> portrait || chapters.isNotEmpty()
-      PlayerButton.PICTURE_IN_PICTURE -> !isAudioOnly
+      PlayerButton.PICTURE_IN_PICTURE,
+      PlayerButton.POPUP_PLAY,
+      -> !isAudioOnly
       PlayerButton.SHUFFLE -> hasPlaylistSupport
       else -> true
     }
@@ -730,7 +765,9 @@ fun PlayerControls(
     ) {
       allPlayerButtons.filter { button ->
         when (button) {
-          PlayerButton.PICTURE_IN_PICTURE -> !isAudioOnly
+          PlayerButton.PICTURE_IN_PICTURE,
+          PlayerButton.POPUP_PLAY,
+          -> !isAudioOnly
           PlayerButton.VIDEO_QUALITY -> showVideoQualitySelector
           PlayerButton.SHUFFLE -> hasPlaylistSupport
           else -> true
@@ -738,6 +775,7 @@ fun PlayerControls(
       }
     }
 
+  val openPopupPlayer = rememberOpenPopupPlayer(playerActivity)
   var showUnlockOnLeft by remember { mutableStateOf(true) }
   var isPlayerDrawerShown by remember { mutableStateOf(false) }
   LaunchedEffect(showControlsDrawer, areControlsLocked) {
@@ -781,29 +819,19 @@ fun PlayerControls(
   // The auto-hide timer keeps running through a swipe-seek, even while paused.
   val isPlayingForAutoHide = paused == false || isHorizontalSeekGesture
 
-  LaunchedEffect(
-    controlsShown,
-    controlsInteractionEpoch,
-    isPlayingForAutoHide,
-    isSeeking,
-    resetControlsTimestamp,
-    areControlsLocked,
-    isAudioOnly,
-    isPlayerDrawerShown,
-  ) {
-    if (!isTelevision &&
-      !isAudioOnly &&
-      controlsShown &&
-      isPlayingForAutoHide &&
-      !isSeeking &&
-      !isPlayerDrawerShown
-    ) {
-      // Use 2 second delay when controls are locked, otherwise use user preference
-      val delayTime = if (areControlsLocked) 2000L else playerTimeToDisappear.toLong()
-      delay(delayTime)
-      viewModel.hideControls()
-    }
-  }
+  PlayerAutoHideControlsEffect(
+    viewModel = viewModel,
+    resetControlsTimestamp = resetControlsTimestamp,
+    controlsShown = controlsShown,
+    isPlayingForAutoHide = isPlayingForAutoHide,
+    isSeeking = isSeeking,
+    areControlsLocked = areControlsLocked,
+    isAudioOnly = isAudioOnly,
+    isPlayerDrawerShown = isPlayerDrawerShown,
+    scrollTracker = controlsBarScrollTracker,
+    isTelevision = isTelevision,
+    playerTimeToDisappear = playerTimeToDisappear,
+  )
 
   val videoOpenAnim by playerPreferences.videoOpenAnimation.collectAsState()
   val animSpeed by playerPreferences.animationSpeed.collectAsState()
@@ -946,7 +974,10 @@ fun PlayerControls(
 
     CompositionLocalProvider(
       LocalPlayerHdrOutputEnabled provides isHdrOutputEnabled,
+      LocalPlaybackSheets provides true,
+      LocalKyantPlayerBackdrop provides playerKyantBackdrop,
       LocalPlayerLiquidGlassActive provides enableLiquidGlass,
+      LocalLiquidGlassPlayerKind provides (if (defaultAudioPlayer) LiquidGlassPlayerKind.Audio else LiquidGlassPlayerKind.Video),
       LocalForceDarkPlayerButtonsBackground provides forceDarkButtonBackground,
     ) {
       PlayerControlsContentTheme {
@@ -966,8 +997,8 @@ fun PlayerControls(
             playbackStartedAtMs = videoOpenedAtMs,
           )
           key(playbackSessionState.generation) {
-            DoubleTapToSeekOvals(
-              amount = doubleTapSeekAmount,
+            ScopedDoubleTapToSeekOvals(
+              viewModel = viewModel,
               showOvals = false,
               showSeekIcon = true,
               showSeekTime = true,
@@ -1089,6 +1120,7 @@ fun PlayerControls(
       onBackPress = onBackPress,
       onOpenSheet = onOpenSheet,
       onOpenPanel = onOpenPanel,
+      onOpenPopupPlayer = openPopupPlayer,
       viewModel = viewModel,
       activity = playerActivity,
       buttonSize = LandscapeActionSize,
@@ -1098,9 +1130,12 @@ fun PlayerControls(
   }
 
   CompositionLocalProvider(
+    LocalGlassSettings provides if (enableLiquidGlass) collectGlassSettings(isHdrOutputEnabled) else null,
     LocalKyantPlayerBackdrop provides playerKyantBackdrop,
     LocalPlayerHdrOutputEnabled provides isHdrOutputEnabled,
+    LocalPlaybackSheets provides true,
     LocalPlayerLiquidGlassActive provides enableLiquidGlass,
+    LocalLiquidGlassPlayerKind provides (if (defaultAudioPlayer) LiquidGlassPlayerKind.Audio else LiquidGlassPlayerKind.Video),
     LocalForceDarkPlayerButtonsBackground provides forceDarkButtonBackground,
     LocalPlayerButtonsOpacity provides playerButtonsBackgroundOpacity.coerceIn(0f, 1f),
   ) {
@@ -1111,7 +1146,7 @@ fun PlayerControls(
         onDismissExternalPanel = { setPlayerDrawerShown(false) },
         onLockedTouchSideChanged = { isLeft ->
           showUnlockOnLeft = isLeft
-          resetControlsTimestamp = System.currentTimeMillis()
+          resetControlsTimestamp.value = System.currentTimeMillis()
         },
         onSeekRipple = { seekRippleRequest = it },
         modifier =
@@ -1121,8 +1156,8 @@ fun PlayerControls(
             .onSizeChanged { playerBounds = it },
       ) {
         key(playbackSessionState.generation) {
-          DoubleTapToSeekOvals(
-            amount = doubleTapSeekAmount,
+          ScopedDoubleTapToSeekOvals(
+            viewModel = viewModel,
             showOvals = showDoubleTapOvals,
             showSeekIcon = showSeekTime,
             showSeekTime = showSeekTime,
@@ -1139,16 +1174,10 @@ fun PlayerControls(
         if (enableLiquidGlass && playerKyantBackdrop != null) {
           VideoGlassBackdropSource(activeGlassSource, playerKyantBackdrop)
         }
-        if (brightness < 0) {
-          Box(
-            modifier =
-              Modifier
-                .fillMaxSize()
-                .graphicsLayer { alpha = -brightness }
-                .background(Color.Black)
-                .zIndex(0f),
-          )
-        }
+        BrightnessDimOverlay(
+          viewModel = viewModel,
+          modifier = Modifier.zIndex(0f),
+        )
         // Keep this outside the controls' AnimatedVisibility / constraint layout.
         PersistentStatusHud(
           viewModel = viewModel,
@@ -1166,7 +1195,7 @@ fun PlayerControls(
 
         CompositionLocalProvider(
           LocalRippleConfiguration provides playerRippleConfiguration,
-          LocalPlayerButtonsClickEvent provides { resetControlsTimestamp = System.currentTimeMillis() },
+          LocalPlayerButtonsClickEvent provides { resetControlsTimestamp.value = System.currentTimeMillis() },
           LocalKyantPlayerBackdrop provides playerKyantBackdrop,
           LocalForceDarkPlayerButtonsBackground provides forceDarkButtonBackground,
           LocalContentColor provides MaterialTheme.colorScheme.onSurface,
@@ -1197,7 +1226,6 @@ fun PlayerControls(
             ) {
               val topControls = createRef()
               val (volumeSlider, brightnessSlider) = createRefs()
-              val unlockControlsButton = createRef()
               val bottomRightControls = createRef()
               val playerPauseButton = createRef()
               val bufferingIndicator = createRef()
@@ -1421,7 +1449,7 @@ fun PlayerControls(
                       top.linkTo(parent.top, spacing.larger)
                       bottom.linkTo(parent.bottom, spacing.extraLarge)
                     },
-              ) { BrightnessSlider(brightness, 0f..1f, 0f..0.75f) }
+              ) { PlayerBrightnessSlider(viewModel = viewModel) }
 
               AnimatedVisibility(
                 isVolumeSliderShown && showVolumeGestureOverlay,
@@ -1804,7 +1832,7 @@ fun PlayerControls(
                   verticalAlignment = Alignment.CenterVertically,
                   modifier =
                     Modifier
-                      .horizontalScroll(rememberScrollState())
+                      .horizontalScroll(leftCustomButtonsScrollState)
                       .padding(horizontal = CustomButtonsRowInsetHorizontal, vertical = CustomButtonsRowInsetVertical),
                 ) {
                   leftCustomButtons.forEach { button ->
@@ -1813,11 +1841,11 @@ fun PlayerControls(
                         label = button.label,
                         liquidGlass = enableLiquidGlass,
                         onClick = {
-                          resetControlsTimestamp = System.currentTimeMillis()
+                          resetControlsTimestamp.value = System.currentTimeMillis()
                           viewModel.callCustomButton(button.id)
                         },
                         onLongClick = {
-                          resetControlsTimestamp = System.currentTimeMillis()
+                          resetControlsTimestamp.value = System.currentTimeMillis()
                           viewModel.callCustomButtonLongPress(button.id)
                         },
                       )
@@ -1844,7 +1872,7 @@ fun PlayerControls(
                   verticalAlignment = Alignment.CenterVertically,
                   modifier =
                     Modifier
-                      .horizontalScroll(rememberScrollState(), reverseScrolling = true)
+                      .horizontalScroll(rightCustomButtonsScrollState, reverseScrolling = true)
                       .padding(horizontal = CustomButtonsRowInsetHorizontal, vertical = CustomButtonsRowInsetVertical),
                 ) {
                   rightCustomButtons.forEach { button ->
@@ -1853,11 +1881,11 @@ fun PlayerControls(
                         label = button.label,
                         liquidGlass = enableLiquidGlass,
                         onClick = {
-                          resetControlsTimestamp = System.currentTimeMillis()
+                          resetControlsTimestamp.value = System.currentTimeMillis()
                           viewModel.callCustomButton(button.id)
                         },
                         onLongClick = {
-                          resetControlsTimestamp = System.currentTimeMillis()
+                          resetControlsTimestamp.value = System.currentTimeMillis()
                           viewModel.callCustomButtonLongPress(button.id)
                         },
                       )
@@ -1885,7 +1913,7 @@ fun PlayerControls(
                   verticalAlignment = Alignment.CenterVertically,
                   modifier =
                     Modifier
-                      .horizontalScroll(rememberScrollState())
+                      .horizontalScroll(portraitCustomButtonsScrollState)
                       .padding(horizontal = CustomButtonsRowInsetHorizontal, vertical = CustomButtonsRowInsetVertical),
                 ) {
                   customButtons.forEach { button ->
@@ -1894,59 +1922,16 @@ fun PlayerControls(
                         label = button.label,
                         liquidGlass = enableLiquidGlass,
                         onClick = {
-                          resetControlsTimestamp = System.currentTimeMillis()
+                          resetControlsTimestamp.value = System.currentTimeMillis()
                           viewModel.callCustomButton(button.id)
                         },
                         onLongClick = {
-                          resetControlsTimestamp = System.currentTimeMillis()
+                          resetControlsTimestamp.value = System.currentTimeMillis()
                           viewModel.callCustomButtonLongPress(button.id)
                         },
                       )
                     }
                   }
-                }
-              }
-
-              AnimatedVisibility(
-                visible = controlsShown && areControlsLocked,
-                enter = controlsMotion.bottom.enter,
-                exit = controlsMotion.bottom.exit,
-                modifier =
-                  Modifier
-                    .then(
-                      if (showSystemStatusBar) {
-                        Modifier.windowInsetsPadding(WindowInsets.statusBars)
-                      } else {
-                        Modifier
-                      },
-                    ).then(
-                      if (showSystemNavigationBar && !safeAreaWindow) {
-                        val navBarPadding = WindowInsets.navigationBars.asPaddingValues()
-                        Modifier.padding(
-                          start = navBarPadding.calculateLeftPadding(LayoutDirection.Ltr),
-                          end = navBarPadding.calculateRightPadding(LayoutDirection.Ltr),
-                        )
-                      } else {
-                        Modifier
-                      },
-                    ).constrainAs(unlockControlsButton) {
-                      top.linkTo(parent.top, if (isPortrait) spacing.extraLarge else spacing.small)
-                      if (showUnlockOnLeft) {
-                        start.linkTo(parent.start, spacing.large)
-                      } else {
-                        end.linkTo(parent.end, spacing.large)
-                      }
-                    },
-              ) {
-                PlayerButtonTheme {
-                  ControlsButton(
-                    icon = Icons.RoundedFilled.Lock,
-                    onClick = viewModel::unlockControls,
-                    title = stringResource(R.string.ui_unlock_controls),
-                    color = MaterialTheme.colorScheme.primary,
-                    active = true,
-                    modifier = Modifier.size(48.dp),
-                  )
                 }
               }
 
@@ -1982,9 +1967,10 @@ fun PlayerControls(
                 if (enableLiquidGlass) {
                   LiquidPillButton(
                     onClick = {
-                      resetControlsTimestamp = System.currentTimeMillis()
+                      resetControlsTimestamp.value = System.currentTimeMillis()
                       viewModel.skipActiveSegment()
                     },
+                    surfaceColor = segmentSurfaceColor,
                     horizontalPadding = 16.dp,
                     height = 40.dp,
                   ) {
@@ -2003,7 +1989,7 @@ fun PlayerControls(
                       Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .clickable {
-                          resetControlsTimestamp = System.currentTimeMillis()
+                          resetControlsTimestamp.value = System.currentTimeMillis()
                           viewModel.skipActiveSegment()
                         },
                   ) {
@@ -2080,7 +2066,7 @@ fun PlayerControls(
                       Text(
                         text = bufferText,
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        color = playerButtonContentColor(),
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                       )
@@ -2128,8 +2114,8 @@ fun PlayerControls(
                     AdaptiveControlsContainer(
                       onClick = {
                         if (viewModel.hasPrevious()) {
-                          resetControlsTimestamp = System.currentTimeMillis()
-                          viewModel.playPrevious()
+                          resetControlsTimestamp.value = System.currentTimeMillis()
+                          viewModel.handleMediaPrevious()
                         }
                       },
                       modifier =
@@ -2162,8 +2148,8 @@ fun PlayerControls(
 
                     AdaptiveControlsContainer(
                       onClick = {
-                        resetControlsTimestamp = System.currentTimeMillis()
-                        viewModel.pauseUnpause()
+                        resetControlsTimestamp.value = System.currentTimeMillis()
+                        viewModel.handleMediaPlayPause()
                       },
                       modifier =
                         Modifier
@@ -2187,8 +2173,8 @@ fun PlayerControls(
                     AdaptiveControlsContainer(
                       onClick = {
                         if (viewModel.hasNext()) {
-                          resetControlsTimestamp = System.currentTimeMillis()
-                          viewModel.playNext()
+                          resetControlsTimestamp.value = System.currentTimeMillis()
+                          viewModel.handleMediaNext()
                         }
                       },
                       modifier =
@@ -2222,8 +2208,8 @@ fun PlayerControls(
                 } else {
                   AdaptiveControlsContainer(
                     onClick = {
-                      resetControlsTimestamp = System.currentTimeMillis()
-                      viewModel.pauseUnpause()
+                      resetControlsTimestamp.value = System.currentTimeMillis()
+                      viewModel.handleMediaPlayPause()
                     },
                     modifier =
                       Modifier
@@ -2288,6 +2274,7 @@ fun PlayerControls(
                         playbackWidth = landscapePlaybackWidth,
                         renderButton = renderLandscapeButton,
                         playbackControls = playbackControls,
+                        scrollTracker = controlsBarScrollTracker,
                       )
                     }
                   }
@@ -2320,8 +2307,10 @@ fun PlayerControls(
                 val precisePosition by viewModel.precisePosition.collectAsStateWithLifecycle()
                 val invertDuration by playerPreferences.invertDuration.collectAsState()
                 val remaining by PlaybackSession.propFloat["playtime-remaining"].collectAsStateWithLifecycle()
+                val playbackSpeed by PlaybackSession.propFloat["speed"].collectAsStateWithLifecycle()
                 val seekbarStyle by appearancePreferences.seekbarStyle.collectAsState()
                 val useWavySeekbar by playerPreferences.useWavySeekbar.collectAsState()
+                val relativeSeek by gesturePreferences.useRelativeSeeking.collectAsState()
                 val displayedSeekbarPosition = precisePosition
                 val isPlayerSeeking = isSeeking || (mpvSeekingState.value ?: false)
                 // Memoize the immutable copies so they are not reallocated on every position
@@ -2359,24 +2348,24 @@ fun PlayerControls(
                 SeekbarWithTimers(
                   isLive = isLiveMedia,
                   position = displayedSeekbarPosition,
-                  committedPosition = precisePosition,
                   externalScrubbing = isHorizontalSeekActive,
                   duration = seekbarDuration,
                   remaining = effectiveRemaining,
+                  speed = playbackSpeed ?: 1f,
                   onValueChange = {
-                    isSeeking = true
-                    resetControlsTimestamp = System.currentTimeMillis()
-                    viewModel.scrubTo(it)
+                    // isSeeking already suspends auto-hide. Restart its timer only on release.
+                    if (!isSeeking) isSeeking = true
+                    if (relativeSeek) viewModel.previewVideoSeek(it) else viewModel.scrubTo(it)
                   },
                   onValueChangeFinished = { targetPosition ->
                     isSeeking = false
-                    resetControlsTimestamp = System.currentTimeMillis()
-                    viewModel.seekFromScrub(targetPosition)
+                    resetControlsTimestamp.value = System.currentTimeMillis()
+                    viewModel.seekFromScrub(targetPosition, relativeVideo = relativeSeek)
                     viewModel.showControls()
                   },
                   timersInverted = Pair(false, invertDuration),
                   durationTimerOnCLick = {
-                    resetControlsTimestamp = System.currentTimeMillis()
+                    resetControlsTimestamp.value = System.currentTimeMillis()
                     playerPreferences.invertDuration.set(!invertDuration)
                   },
                   positionTimerOnClick = {},
@@ -2530,11 +2519,13 @@ fun PlayerControls(
                     onBackPress = onBackPress,
                     onOpenSheet = onOpenSheet,
                     onOpenPanel = onOpenPanel,
+                    onOpenPopupPlayer = openPopupPlayer,
                     viewModel = viewModel,
                     activity = playerActivity,
                     alignToEnd = false,
                     horizontalArrangement = Arrangement.spacedBy(spacing.small, Alignment.CenterHorizontally),
                     modifier = Modifier.onSizeChanged { if (it.height > 0) bottomHeights.rightButtons = it.height },
+                    scrollTracker = controlsBarScrollTracker,
                   )
                 } else {
                   PlayerButtonTheme {
@@ -2550,10 +2541,64 @@ fun PlayerControls(
                       modifier = Modifier.onSizeChanged { if (it.height > 0) bottomHeights.rightButtons = it.height },
                       renderButton = renderLandscapeButton,
                       playbackControls = {},
+                      scrollTracker = controlsBarScrollTracker,
                     )
                   }
                 }
               }
+            }
+          }
+        }
+
+        // The unlock button sits outside the ConstraintLayout on purpose. Choosing its side
+        // inside constrainAs reads showUnlockOnLeft where ConstraintLayout can miss the state
+        // change, so the button stayed on the previous side or appeared mid-screen (#717).
+        // Plain Box alignment recomposes instantly on every locked tap.
+        val unlockNavBarPadding =
+          if (showSystemNavigationBar && !safeAreaWindow) {
+            WindowInsets.navigationBars.asPaddingValues()
+          } else {
+            null
+          }
+        Box(modifier = Modifier.fillMaxSize()) {
+          AnimatedVisibility(
+            visible = controlsShown && areControlsLocked,
+            enter = controlsMotion.bottom.enter,
+            exit = controlsMotion.bottom.exit,
+            modifier =
+              Modifier
+                .align(if (showUnlockOnLeft) Alignment.TopStart else Alignment.TopEnd)
+                .then(
+                  if (showSystemStatusBar) {
+                    Modifier.windowInsetsPadding(WindowInsets.statusBars)
+                  } else {
+                    Modifier
+                  },
+                ).padding(
+                  start =
+                    if (showUnlockOnLeft) {
+                      spacing.large + (unlockNavBarPadding?.calculateLeftPadding(LayoutDirection.Ltr) ?: 0.dp)
+                    } else {
+                      0.dp
+                    },
+                  end =
+                    if (!showUnlockOnLeft) {
+                      spacing.large + (unlockNavBarPadding?.calculateRightPadding(LayoutDirection.Ltr) ?: 0.dp)
+                    } else {
+                      0.dp
+                    },
+                  top = if (isPortrait) spacing.extraLarge else spacing.small,
+                ),
+          ) {
+            PlayerButtonTheme {
+              ControlsButton(
+                icon = Icons.RoundedFilled.Lock,
+                onClick = viewModel::unlockControls,
+                title = stringResource(R.string.ui_unlock_controls),
+                color = MaterialTheme.colorScheme.primary,
+                active = true,
+                modifier = Modifier.size(48.dp),
+              )
             }
           }
         }
@@ -2672,6 +2717,7 @@ fun PlayerControls(
                   onBackPress = onBackPress,
                   onOpenSheet = onOpenSheet,
                   onOpenPanel = onOpenPanel,
+                  onOpenPopupPlayer = openPopupPlayer,
                   viewModel = viewModel,
                   activity = playerActivity,
                   buttonSize = 44.dp,
@@ -2830,4 +2876,99 @@ private fun CustomControlButton(
       )
     }
   }
+}
+
+/**
+ * Auto-hide timer for the player controls, isolated in its own composable so per-tap writes to
+ * [resetControlsTimestamp] and `controlsInteractionEpoch` restart only this effect instead of
+ * recomposing the whole controls tree (every button tap used to do exactly that).
+ */
+@Composable
+private fun PlayerAutoHideControlsEffect(
+  viewModel: PlayerViewModel,
+  resetControlsTimestamp: androidx.compose.runtime.State<Long>,
+  controlsShown: Boolean,
+  isPlayingForAutoHide: Boolean,
+  isSeeking: Boolean,
+  areControlsLocked: Boolean,
+  isAudioOnly: Boolean,
+  isPlayerDrawerShown: Boolean,
+  scrollTracker: ScrollInProgressTracker,
+  isTelevision: Boolean,
+  playerTimeToDisappear: Int,
+) {
+  val controlsInteractionEpoch by viewModel.controlsInteractionEpoch.collectAsState()
+  LaunchedEffect(
+    controlsShown,
+    controlsInteractionEpoch,
+    isPlayingForAutoHide,
+    isSeeking,
+    resetControlsTimestamp.value,
+    areControlsLocked,
+    isAudioOnly,
+    isPlayerDrawerShown,
+    scrollTracker.isAnyScrollInProgress,
+  ) {
+    if (!isTelevision &&
+      !isAudioOnly &&
+      controlsShown &&
+      isPlayingForAutoHide &&
+      !isSeeking &&
+      !isPlayerDrawerShown &&
+      !scrollTracker.isAnyScrollInProgress
+    ) {
+      // Use 2 second delay when controls are locked, otherwise use user preference
+      val delayTime = if (areControlsLocked) 2000L else playerTimeToDisappear.toLong()
+      delay(delayTime)
+      viewModel.hideControls()
+    }
+  }
+}
+
+/**
+ * Black dim overlay shown while swipe-brightness is below zero. Collects brightness in its own
+ * scope so gesture ticks don't recompose the whole controls tree.
+ */
+@Composable
+private fun BrightnessDimOverlay(
+  viewModel: PlayerViewModel,
+  modifier: Modifier = Modifier,
+) {
+  val brightness by viewModel.currentBrightness.collectAsState()
+  if (brightness < 0) {
+    Box(
+      modifier =
+        modifier
+          .fillMaxSize()
+          .graphicsLayer { alpha = -brightness }
+          .background(Color.Black),
+    )
+  }
+}
+
+@Composable
+private fun PlayerBrightnessSlider(viewModel: PlayerViewModel) {
+  val brightness by viewModel.currentBrightness.collectAsState()
+  BrightnessSlider(brightness, 0f..1f, 0f..0.75f)
+}
+
+/** Collects the double-tap seek amount in its own scope instead of the controls root. */
+@Composable
+private fun ScopedDoubleTapToSeekOvals(
+  viewModel: PlayerViewModel,
+  showOvals: Boolean,
+  showSeekIcon: Boolean,
+  showSeekTime: Boolean,
+  rippleRequest: SeekRippleRequest?,
+  seekAreaFraction: Float,
+) {
+  val seekState by viewModel.seekState.collectAsState()
+  DoubleTapToSeekOvals(
+    amount = seekState.amount,
+    showOvals = showOvals,
+    showSeekIcon = showSeekIcon,
+    showSeekTime = showSeekTime,
+    rippleRequest = rippleRequest,
+    seekAreaFraction = seekAreaFraction,
+  )
 }

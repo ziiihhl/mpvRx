@@ -10,23 +10,25 @@
 package app.gyrolet.mpvrx.ui.player.controls.components.sheets
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,12 +47,12 @@ import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.PlaybackSession
 import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusHighlight
-import app.gyrolet.mpvrx.ui.preferences.components.SwitchPreference
 import org.koin.compose.koinInject
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import app.gyrolet.mpvrx.ui.components.AppSlider as Slider
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlaybackSpeedSheet(
   speed: Float,
@@ -61,7 +63,6 @@ fun PlaybackSpeedSheet(
   onDismissRequest: () -> Unit,
   speedControlEnabled: Boolean = true,
   pitchCorrectionEnabled: Boolean = true,
-  skipSilenceEnabled: Boolean = true,
   modifier: Modifier = Modifier,
 ) {
   val speedHaptics =
@@ -76,11 +77,13 @@ fun PlaybackSpeedSheet(
       speedHaptics.move(speed, target)
     }
   }
+  // Slider drags stay local (label live) and commit once on release: writing
+  // speed on every drag tick re-trims the native audio queue each time.
+  var sliderSpeed by remember(speed) { mutableFloatStateOf(speed.coerceIn(0.1f, 4f)) }
   PlayerSheet(
     onDismissRequest = onDismissRequest,
     title = stringResource(R.string.btn_label_speed),
     leadingIcon = Icons.RoundedFilled.Speed,
-    customMaxWidth = 520.dp,
     showDragHandle = false,
   ) {
     Column(
@@ -94,7 +97,7 @@ fun PlaybackSpeedSheet(
         val stackValue = maxWidth < 240.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
         val valueLabel: @Composable () -> Unit = {
           Text(
-            text = "${speed.toFixed(2)}x",
+            text = "${sliderSpeed.toFixed(2)}x",
             modifier = Modifier.widthIn(min = 48.dp),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
@@ -109,7 +112,10 @@ fun PlaybackSpeedSheet(
           ) {
             if (!stackValue) valueLabel()
             RepeatingIconButton(
-              onClick = { adjustSpeed((speed - 0.05f).coerceAtLeast(0.05f)) },
+              onClick = {
+                sliderSpeed = (sliderSpeed - 0.05f).coerceAtLeast(0.1f)
+                adjustSpeed(sliderSpeed)
+              },
               enabled = speedControlEnabled,
               modifier = Modifier.size(48.dp),
             ) {
@@ -120,8 +126,15 @@ fun PlaybackSpeedSheet(
               )
             }
             Slider(
-              value = speed,
-              onValueChange = { adjustSpeed((it * 20).roundToInt() / 20f) },
+              value = sliderSpeed,
+              onValueChange = { dragged ->
+                val target = (dragged * 20).roundToInt() / 20f
+                if (kotlin.math.abs(target - sliderSpeed) > 0.001f) {
+                  speedHaptics.move(sliderSpeed, target)
+                  sliderSpeed = target
+                }
+              },
+              onValueChangeFinished = { adjustSpeed(sliderSpeed) },
               valueRange = 0.1f..4f,
               enabled = speedControlEnabled,
               modifier =
@@ -130,7 +143,10 @@ fun PlaybackSpeedSheet(
                   .tvFocusHighlight(MaterialTheme.shapes.small, enabled = speedControlEnabled),
             )
             RepeatingIconButton(
-              onClick = { adjustSpeed((speed + 0.05f).coerceAtMost(4f)) },
+              onClick = {
+                sliderSpeed = (sliderSpeed + 0.05f).coerceAtMost(4f)
+                adjustSpeed(sliderSpeed)
+              },
               enabled = speedControlEnabled,
               modifier = Modifier.size(48.dp),
             ) {
@@ -144,105 +160,74 @@ fun PlaybackSpeedSheet(
         }
       }
 
-      // Chips and Add/Remove Button
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
+      // Presets wrap in a FlowRow so every preset is visible in the wider rail
+      // instead of hiding off the right edge of a horizontally scrolling row.
+      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         val defaultPresets =
           remember {
             listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f, 3.0f, 3.5f, 4.0f)
           }
 
-        LazyRow(
-          modifier = Modifier.weight(1f),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          items(speedPresets, key = { it }) { presetSpeed ->
-            val isDefault = defaultPresets.any { kotlin.math.abs(it - presetSpeed) < 0.001f }
-
-            FilterChip(
-              selected = kotlin.math.abs(presetSpeed - speed) < 0.01f,
-              onClick = {
-                if (kotlin.math.abs(presetSpeed - speed) > 0.001f) {
-                  onSpeedChange(presetSpeed)
-                  actionHaptics.selection(true)
-                }
-              },
-              label = { Text("${presetSpeed.toFixed(2)}") },
-              leadingIcon = null,
-              enabled = speedControlEnabled,
-              colors =
-                androidx.compose.material3.FilterChipDefaults.filterChipColors(
-                  containerColor =
-                    if (isDefault) {
-                      playerSheetSelectionColor(false)
-                    } else {
-                      MaterialTheme.colorScheme.tertiaryContainer
-                    },
-                  labelColor =
-                    if (isDefault) {
-                      MaterialTheme.colorScheme.onSurface
-                    } else {
-                      MaterialTheme.colorScheme.onTertiaryContainer
-                    },
-                  selectedContainerColor = playerSheetSelectionColor(true),
-                  selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                ),
-            )
-          }
+        PlayerConnectedGrid(count = speedPresets.size, minCellWidth = 64.dp, maxColumns = 6) { index, shape ->
+          val presetSpeed = speedPresets[index]
+          val isDefault = defaultPresets.any { kotlin.math.abs(it - presetSpeed) < 0.001f }
+          val isSelected = kotlin.math.abs(presetSpeed - sliderSpeed) < 0.01f
+          PlayerConnectedOption(
+            shape = shape,
+            selected = isSelected,
+            enabled = speedControlEnabled,
+            customPreset = !isDefault,
+            onClick = {
+              sliderSpeed = presetSpeed
+              if (kotlin.math.abs(presetSpeed - speed) > 0.001f) {
+                onSpeedChange(presetSpeed)
+                actionHaptics.selection(true)
+              }
+            },
+            label = { Text("${presetSpeed.toFixed(2)}") },
+          )
         }
 
-        // Add / Remove Preset Buttons
-        val isCurrentSpeedSaved = speedPresets.any { kotlin.math.abs(it - speed) < 0.001f }
-        val isDefaultPreset = defaultPresets.any { kotlin.math.abs(it - speed) < 0.001f }
+        // Add / Remove Preset Buttons. The row's height is reserved even when neither
+        // action applies (saved default), so the chips above never jump.
+        val isCurrentSpeedSaved = speedPresets.any { kotlin.math.abs(it - sliderSpeed) < 0.001f }
+        val isDefaultPreset = defaultPresets.any { kotlin.math.abs(it - sliderSpeed) < 0.001f }
 
-        if (isCurrentSpeedSaved && !isDefaultPreset) {
-          PlayerSheetAction(
-            icon = Icons.RoundedFilled.Remove,
-            label = stringResource(R.string.ui_remove),
-            onClick = { onRemoveSpeedPreset(speed) },
-            enabled = speedControlEnabled,
-          )
-        } else if (!isCurrentSpeedSaved) {
-          PlayerSheetAction(
-            icon = Icons.RoundedFilled.Add,
-            label = stringResource(R.string.ui_add),
-            onClick = { onAddSpeedPreset(speed) },
-            enabled = speedControlEnabled,
-          )
+        Box(
+          Modifier.fillMaxWidth().heightIn(min = 48.dp),
+          contentAlignment = Alignment.CenterEnd,
+        ) {
+          if (isCurrentSpeedSaved && !isDefaultPreset) {
+            PlayerSheetAction(
+              icon = Icons.RoundedFilled.Remove,
+              label = stringResource(R.string.ui_remove),
+              onClick = { onRemoveSpeedPreset(sliderSpeed) },
+              enabled = speedControlEnabled,
+            )
+          } else if (!isCurrentSpeedSaved) {
+            PlayerSheetAction(
+              icon = Icons.RoundedFilled.Add,
+              label = stringResource(R.string.ui_add),
+              onClick = { onAddSpeedPreset(sliderSpeed) },
+              enabled = speedControlEnabled,
+            )
+          }
         }
       }
 
       val audioPreferences = koinInject<AudioPreferences>()
       val pitchCorrection by audioPreferences.audioPitchCorrection.collectAsState()
-      SwitchPreference(
-        value = pitchCorrection,
+      PlaybackSwitchRow(
+        checked = pitchCorrection,
         enabled = pitchCorrectionEnabled,
-        onValueChange = { newValue ->
+        onChange = { newValue ->
           audioPreferences.audioPitchCorrection.set(newValue)
           PlaybackSession.setPropertyBoolean("audio-pitch-correction", newValue)
         },
-        title = { Text(stringResource(R.string.pref_audio_pitch_correction_title)) },
-        summary = { Text(stringResource(R.string.pref_audio_pitch_correction_summary)) },
-        titleStyle = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-        summaryStyle = MaterialTheme.typography.bodySmall,
-        compact = true,
+        label = stringResource(R.string.pref_audio_pitch_correction_title),
+        summary = stringResource(R.string.pref_audio_pitch_correction_summary),
       )
 
-      // The playback session applies the filter when the preference changes.
-      val skipSilence by audioPreferences.skipSilence.collectAsState()
-      SwitchPreference(
-        value = skipSilence,
-        enabled = skipSilenceEnabled,
-        onValueChange = audioPreferences.skipSilence::set,
-        title = { Text(stringResource(R.string.pref_audio_skip_silence_title)) },
-        summary = { Text(stringResource(R.string.pref_audio_skip_silence_summary)) },
-        titleStyle = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-        summaryStyle = MaterialTheme.typography.bodySmall,
-        compact = true,
-      )
     }
   }
 }

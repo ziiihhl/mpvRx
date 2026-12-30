@@ -112,6 +112,24 @@ object SearchablePreferences {
           screen = LiquidGlassPreferencesScreen,
         ),
       )
+      add(
+        SearchablePreference(
+          titleRes = R.string.pref_liquid_glass_in_video_player_title,
+          summaryRes = R.string.pref_liquid_glass_in_video_player_summary,
+          keywords = listOf("video", "player", "controls", "md3"),
+          category = "Appearance",
+          screen = LiquidGlassPreferencesScreen,
+        ),
+      )
+      add(
+        SearchablePreference(
+          titleRes = R.string.pref_liquid_glass_in_audio_player_title,
+          summaryRes = R.string.pref_liquid_glass_in_audio_player_summary,
+          keywords = listOf("audio", "music", "player", "controls", "md3"),
+          category = "Appearance",
+          screen = LiquidGlassPreferencesScreen,
+        ),
+      )
       listOf(
         R.string.pref_liquid_glass_opacity to listOf("opacity", "transparency", "backdrop"),
         R.string.pref_liquid_glass_frost to listOf("frost", "blur", "frosted"),
@@ -462,6 +480,60 @@ object SearchablePreferences {
       )
       add(
         SearchablePreference(
+          titleRes = R.string.pref_gesture_use_relative_seeking_title,
+          summaryRes = R.string.pref_gesture_use_relative_seeking_summary,
+          keywords = listOf("relative", "seek", "drag", "seekbar", "absolute"),
+          category = "Player",
+          screen = PlayerPreferencesScreen,
+        ),
+      )
+      add(
+        SearchablePreference(
+          titleRes = R.string.pref_gesture_prevent_seekbar_tap_title,
+          summaryRes = R.string.pref_gesture_prevent_seekbar_tap_summary,
+          keywords = listOf("prevent", "tap", "seekbar", "accidental", "seek"),
+          category = "Player",
+          screen = PlayerPreferencesScreen,
+        ),
+      )
+      add(
+        SearchablePreference(
+          titleRes = R.string.pref_player_white_seekbar_title,
+          summaryRes = R.string.pref_player_white_seekbar_summary,
+          keywords = listOf("white", "seekbar", "progress", "bar", "color"),
+          category = "Player",
+          screen = PlayerPreferencesScreen,
+        ),
+      )
+      add(
+        SearchablePreference(
+          titleRes = R.string.pref_player_speed_adjusted_remaining_title,
+          summaryRes = R.string.pref_player_speed_adjusted_remaining_summary,
+          keywords = listOf("speed", "remaining", "time", "clock", "2x"),
+          category = "Player",
+          screen = PlayerPreferencesScreen,
+        ),
+      )
+      add(
+        SearchablePreference(
+          titleRes = R.string.pref_appearance_enable_bounce_animation_title,
+          summaryRes = R.string.pref_appearance_enable_bounce_animation_summary,
+          keywords = listOf("bounce", "bouncy", "animation", "seekbar", "squeeze"),
+          category = "Appearance",
+          screen = AppearancePreferencesScreen,
+        ),
+      )
+      add(
+        SearchablePreference(
+          titleRes = R.string.pref_clipboard_links_title,
+          summaryRes = R.string.pref_clipboard_links_summary,
+          keywords = listOf("clipboard", "paste", "link", "url", "launch", "suggest", "stream"),
+          category = "Appearance",
+          screen = AppearancePreferencesScreen,
+        ),
+      )
+      add(
+        SearchablePreference(
           titleRes = R.string.pref_tv_seek_duration_title,
           keywords = listOf("seek", "duration", "remote", "dpad", "skip", "seconds", "custom", "tv"),
           category = "Player",
@@ -542,8 +614,8 @@ object SearchablePreferences {
       add(
         SearchablePreference(
           titleRes = R.string.pref_auto_skip_intro_title,
-          summary = "Skip opening markers automatically during playback.",
-          keywords = listOf("auto skip", "intro", "opening", "automatic", "skip op"),
+          summaryRes = R.string.pref_auto_skip_intro_summary,
+          keywords = listOf("auto skip", "intro", "recap", "previously on", "opening", "automatic", "skip op"),
           category = "Player",
           screen = PlayerPreferencesScreen,
         ),
@@ -993,6 +1065,31 @@ object SearchablePreferences {
           screen = DecoderPreferencesScreen,
         ),
       )
+      if (app.gyrolet.mpvrx.BuildConfig.MPV_SUPPORTS_DOLBY_VISION_DIRECT) {
+        add(
+          SearchablePreference(
+            titleRes = R.string.pref_decoder_dolby_vision_title,
+            summaryRes = R.string.pref_decoder_dolby_vision_summary,
+            keywords =
+              listOf(
+                "dv",
+                "dovi",
+                "hdr",
+                "passthrough",
+                "direct",
+                "mediacodec",
+                "profile 7",
+                "fel",
+                "mel",
+                "enhancement layer",
+                "8.1",
+                "hdr10",
+              ),
+            category = "Decoder",
+            screen = DecoderPreferencesScreen,
+          ),
+        )
+      }
       add(
         SearchablePreference(
           titleRes = R.string.pref_decoder_debanding_title,
@@ -1010,44 +1107,6 @@ object SearchablePreferences {
           screen = DecoderPreferencesScreen,
         ),
       )
-      if (app.gyrolet.mpvrx.BuildConfig.MPV_SUPPORTS_DOLBY_VISION_DIRECT) {
-        add(
-          SearchablePreference(
-            titleRes = R.string.pref_decoder_dolby_vision_direct_title,
-            summaryRes = R.string.pref_decoder_dolby_vision_direct_summary,
-            keywords = listOf("dolby vision", "dv", "dovi", "hdr", "passthrough", "direct", "mediacodec"),
-            category = "Decoder",
-            screen = DecoderPreferencesScreen,
-          ),
-        )
-        add(
-          SearchablePreference(
-            titleRes = R.string.pref_decoder_dovi_p7_title,
-            keywords =
-              listOf(
-                "dolby vision",
-                "dv",
-                "dovi",
-                "profile 7",
-                "fel",
-                "mel",
-                "enhancement layer",
-                "8.1",
-                "hdr10",
-              ),
-            category = "Decoder",
-            screen = DecoderPreferencesScreen,
-          ),
-        )
-        add(
-          SearchablePreference(
-            titleRes = R.string.pref_decoder_vulkan_import_title,
-            keywords = listOf("vulkan", "aimagereader", "mediacodec", "import", "compute", "fragment", "direct"),
-            category = "Decoder",
-            screen = DecoderPreferencesScreen,
-          ),
-        )
-      }
       add(
         SearchablePreference(
           titleRes = R.string.pref_anime4k_title,
@@ -1087,6 +1146,24 @@ object SearchablePreferences {
       )
       add(
         SearchablePreference(
+          titleRes = R.string.pref_subtitles_match_size_portrait_title,
+          summaryRes = R.string.pref_subtitles_match_size_portrait_summary,
+          keywords = listOf("portrait", "subtitles", "size", "scale", "window", "vertical", "oversized"),
+          category = "Subtitles",
+          screen = SubtitlesPreferencesScreen,
+        ),
+      )
+      add(
+        SearchablePreference(
+          titleRes = R.string.pref_subtitles_inside_video_title,
+          summaryRes = R.string.pref_subtitles_inside_video_summary,
+          keywords = listOf("subtitles", "margin", "margins", "inside", "video", "black bars", "srt"),
+          category = "Subtitles",
+          screen = SubtitlesPreferencesScreen,
+        ),
+      )
+      add(
+        SearchablePreference(
           titleRes = R.string.pref_subtitles_autoload_title,
           summaryRes = R.string.pref_subtitles_autoload_summary,
           keywords = listOf("autoload", "automatic", "subtitles", "external", "load"),
@@ -1117,6 +1194,15 @@ object SearchablePreferences {
           titleRes = R.string.pref_subtitles_secondary_pinch_zoom,
           summaryRes = R.string.pref_subtitles_secondary_pinch_zoom_summary,
           keywords = listOf("pinch", "zoom", "secondary", "subtitle", "scale", "dual"),
+          category = "Subtitles",
+          screen = SubtitlesPreferencesScreen,
+        ),
+      )
+      add(
+        SearchablePreference(
+          titleRes = R.string.pref_subtitles_remove_hi_title,
+          summaryRes = R.string.pref_subtitles_remove_hi_summary,
+          keywords = listOf("remove hi", "hearing impaired", "sdh", "subtitles", "clean", "dialogue"),
           category = "Subtitles",
           screen = SubtitlesPreferencesScreen,
         ),
@@ -1249,24 +1335,6 @@ object SearchablePreferences {
           titleRes = R.string.pref_audio_pitch_correction_title,
           summaryRes = R.string.pref_audio_pitch_correction_summary,
           keywords = listOf("pitch", "correction", "speed", "audio", "sound"),
-          category = "Audio",
-          screen = AudioPreferencesScreen,
-        ),
-      )
-      add(
-        SearchablePreference(
-          titleRes = R.string.pref_audio_spatial_title,
-          summaryRes = R.string.pref_audio_spatial_summary,
-          keywords = listOf("spatial", "stereo", "wide", "immersive", "music", "audio"),
-          category = "Audio",
-          screen = AudioPreferencesScreen,
-        ),
-      )
-      add(
-        SearchablePreference(
-          titleRes = R.string.pref_audio_skip_silence_title,
-          summaryRes = R.string.pref_audio_skip_silence_summary,
-          keywords = listOf("skip", "silence", "trim", "pause", "podcast", "audiobook", "audio"),
           category = "Audio",
           screen = AudioPreferencesScreen,
         ),
@@ -1412,6 +1480,15 @@ object SearchablePreferences {
         SearchablePreference(
           titleRes = R.string.pref_audio_volume_boost_cap,
           keywords = listOf("volume", "boost", "cap", "maximum", "amplify"),
+          category = "Audio",
+          screen = AudioPreferencesScreen,
+        ),
+      )
+      add(
+        SearchablePreference(
+          titleRes = R.string.pref_audio_fast_volume_buttons_title,
+          summaryRes = R.string.pref_audio_fast_volume_buttons_summary,
+          keywords = listOf("volume", "buttons", "rocker", "step", "fast", "presses", "hardware"),
           category = "Audio",
           screen = AudioPreferencesScreen,
         ),
@@ -1572,6 +1649,15 @@ object SearchablePreferences {
           titleRes = R.string.pref_advanced_verbose_logging_title,
           summaryRes = R.string.pref_advanced_verbose_logging_summary,
           keywords = listOf("verbose", "logging", "debug", "output"),
+          category = "Advanced",
+          screen = AdvancedPreferencesScreen,
+        ),
+      )
+      add(
+        SearchablePreference(
+          titleRes = R.string.pref_advanced_ui_diagnostics_title,
+          summaryRes = R.string.pref_advanced_ui_diagnostics_summary,
+          keywords = listOf("ui", "diagnostics", "animation", "frame", "jank", "performance", "beta"),
           category = "Advanced",
           screen = AdvancedPreferencesScreen,
         ),
@@ -2148,6 +2234,14 @@ object SearchablePreferences {
           listOf("audio", "music", "immersive", "artwork", "album", "cover", "background"),
         ),
         SearchEntrySpec(
+          R.string.pref_audio_swipe_artwork_to_seek_title,
+          listOf("audio", "music", "swipe", "gesture", "seek", "artwork", "cover"),
+        ),
+        SearchEntrySpec(
+          R.string.pref_audio_tap_artwork_side_to_seek_title,
+          listOf("audio", "music", "tap", "gesture", "seek", "artwork", "cover"),
+        ),
+        SearchEntrySpec(
           R.string.pref_audio_wavy_seekbar_title,
           listOf("audio", "wavy", "seekbar", "visualizer", "animation", "wave"),
         ),
@@ -2594,6 +2688,10 @@ object SearchablePreferences {
         SearchEntrySpec(
           R.string.pref_lyrics_auto_fetch_online,
           listOf("lyrics", "online", "automatic", "fetch", "local"),
+        ),
+        SearchEntrySpec(
+          R.string.pref_lyrics_estimated_word_animation,
+          listOf("lyrics", "word", "estimated", "fake", "lrc", "ttml", "animation", "karaoke"),
         ),
       )
       addSearchEntries(

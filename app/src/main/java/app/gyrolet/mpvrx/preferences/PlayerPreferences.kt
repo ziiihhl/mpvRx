@@ -12,6 +12,7 @@ package app.gyrolet.mpvrx.preferences
 import app.gyrolet.mpvrx.preferences.preference.PreferenceStore
 import app.gyrolet.mpvrx.preferences.preference.getEnum
 import app.gyrolet.mpvrx.ui.player.AmbientStyle
+import app.gyrolet.mpvrx.ui.player.AudioResumeMode
 import app.gyrolet.mpvrx.ui.player.BackAnimationStyle
 import app.gyrolet.mpvrx.ui.player.ControlsAnimationStyle
 import app.gyrolet.mpvrx.ui.player.PlayerOrientation
@@ -57,12 +58,21 @@ class PlayerPreferences(
 ) {
   val orientation = preferenceStore.getEnum("player_orientation", PlayerOrientation.Video)
   val resumePlaybackMode = preferenceStore.getEnum("resume_playback_mode", ResumePlaybackMode.Always)
+
+  /**
+   * Whether songs and audiobooks resume from their saved position. Kept separate from
+   * [resumePlaybackMode] so the video choices (ask, minimum duration) never leak into audio.
+   * Default keeps the long-standing behavior: audiobooks resume, songs start from the beginning.
+   */
+  val audioResumeMode = preferenceStore.getEnum("audio_resume_mode", AudioResumeMode.Audiobooks)
   val minimumResumeDurationSeconds = preferenceStore.getInt("resume_minimum_video_duration_seconds", 100)
   val invertDuration = preferenceStore.getBoolean("invert_duration")
   val holdForMultipleSpeed = preferenceStore.getFloat("hold_for_multiple_speed", 2f)
   val showDoubleTapOvals = preferenceStore.getBoolean("show_double_tap_ovals", true)
   val showSeekTimeWhileSeeking = preferenceStore.getBoolean("show_seek_time_while_seeking", true)
   val usePreciseSeeking = preferenceStore.getBoolean("use_precise_seeking", false)
+  val whiteSeekBar = preferenceStore.getBoolean("white_seekbar", false)
+  val speedAdjustedRemainingTime = preferenceStore.getBoolean("speed_adjusted_remaining_time", false)
 
   val showBufferedRange = preferenceStore.getBoolean("show_buffered_range", true)
   val showChapterIndicators = preferenceStore.getBoolean("show_chapter_indicators", true)
@@ -76,6 +86,10 @@ class PlayerPreferences(
   val customAspectRatios = preferenceStore.getStringSet("custom_aspect_ratios", emptySet())
   val lastVideoAspect = preferenceStore.getEnum("last_video_aspect", VideoAspect.Fit)
   val lastCustomAspectRatio = preferenceStore.getFloat("last_custom_aspect_ratio", -1f)
+  val dynamicCrop = preferenceStore.getBoolean("dynamic_letterbox_crop", false)
+  val advancedZoomEnabled = preferenceStore.getBoolean("advanced_zoom_enabled", false)
+  val defaultVideoScaleX = preferenceStore.getFloat("default_video_scale_x", 1f)
+  val defaultVideoScaleY = preferenceStore.getFloat("default_video_scale_y", 1f)
 
   val defaultSpeed = preferenceStore.getFloat("default_speed", 1f)
   val speedPresets =
@@ -118,10 +132,19 @@ class PlayerPreferences(
   val persistentStatusShowSpeed = preferenceStore.getBoolean("persistent_status_show_speed", true)
   val persistentStatusMicroBattery = preferenceStore.getBoolean("persistent_status_micro_battery", true)
   val persistentStatusProgressLine = preferenceStore.getBoolean("persistent_status_progress_line", false)
+  /**
+   * Snapshot of the queue that was actually playing most recently (first line = current index,
+   * then one item URI per line). The last-played FAB resume restores its queue from here, so a
+   * song last played from a folder resumes with that folder's queue and one played from the
+   * all-songs list resumes with the full list (#1127), instead of always guessing.
+   */
+  val lastPlaybackQueueSnapshot = preferenceStore.getString("last_playback_queue_snapshot", "")
+
   val showSystemStatusBar = preferenceStore.getBoolean("show_system_status_bar")
   val showSystemNavigationBar = preferenceStore.getBoolean("show_system_navigation_bar")
   val safeAreaWindow = preferenceStore.getBoolean("safe_area_window", false)
   val reduceMotion = preferenceStore.getBoolean("reduce_motion", false)
+  internal val popupPlayerWidthDp = preferenceStore.getFloat("popup_player_width_dp", 0f)
   val playerTimeToDisappear = preferenceStore.getInt("player_time_to_disappear", 4000)
   val clockFormat = preferenceStore.getEnum("player_clock_format", PlayerClockFormat.SYSTEM)
 
@@ -401,6 +424,9 @@ class PlayerPreferences(
   val ppCrtBleed = preferenceStore.getFloat("pp_crt_bleed", 1.0f)
 
   val showAppToasts = preferenceStore.getBoolean("show_app_toasts", true)
+
+  /** Use Android's system toast instead of the in-app toast overlay. Has no effect while [showAppToasts] is off. */
+  val useSystemToasts = preferenceStore.getBoolean("use_system_toasts", false)
 
   /** Show the vertical volume pill while swiping for volume. */
   val showVolumeGestureOverlay = preferenceStore.getBoolean("show_volume_gesture_overlay", true)

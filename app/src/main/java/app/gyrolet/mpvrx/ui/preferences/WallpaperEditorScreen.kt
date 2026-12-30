@@ -10,15 +10,10 @@
 package app.gyrolet.mpvrx.ui.preferences
 
 import android.graphics.Bitmap
-import android.os.Handler
-import android.os.Looper
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -71,7 +66,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -86,6 +80,7 @@ import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.preferences.AppearancePreferences
 import app.gyrolet.mpvrx.presentation.components.AppAlertDialog
 import app.gyrolet.mpvrx.presentation.components.AppDialogTextButton
+import app.gyrolet.mpvrx.ui.background.BackdropGate
 import app.gyrolet.mpvrx.ui.icons.AppIcon
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
@@ -99,7 +94,6 @@ import app.gyrolet.mpvrx.ui.theme.WallpaperImage
 import app.gyrolet.mpvrx.ui.theme.WallpaperPreset
 import app.gyrolet.mpvrx.ui.theme.WallpaperScaleMode
 import app.gyrolet.mpvrx.ui.theme.downloadWallpaperFromLink
-import app.gyrolet.mpvrx.ui.theme.drawWallpaperPreset
 import app.gyrolet.mpvrx.ui.theme.extractThemeFromWallpaper
 import app.gyrolet.mpvrx.ui.theme.isWallpaperLink
 import app.gyrolet.mpvrx.ui.theme.loadWallpaperBitmap
@@ -123,6 +117,10 @@ data class WallpaperEditorScreen(
   @OptIn(ExperimentalMaterial3Api::class)
   @Composable
   override fun Content() {
+    DisposableEffect(Unit) {
+      BackdropGate.covers++
+      onDispose { BackdropGate.covers-- }
+    }
     val context = LocalContext.current
     val backStack = LocalBackStack.current
     val preferences = koinInject<AppearancePreferences>()
@@ -134,7 +132,7 @@ data class WallpaperEditorScreen(
       minOf(screenConfig.screenWidthDp, screenConfig.screenHeightDp).toFloat() /
         maxOf(screenConfig.screenWidthDp, screenConfig.screenHeightDp).toFloat()
     BackHandler(enabled = isSaving) { }
-    val isEditingCurrent = sourceUri.isBlank() || sourceUri == preferences.customWallpaperUri.get()
+    val isEditingCurrent = remember(sourceUri) { sourceUri.isBlank() || sourceUri == preferences.customWallpaperUri.get() }
     var zoom by rememberSaveable(sourceUri) {
       mutableStateOf(if (isEditingCurrent) preferences.customWallpaperZoom.get() else 1f)
     }
@@ -185,7 +183,7 @@ data class WallpaperEditorScreen(
           } else {
             withContext(
               Dispatchers.IO,
-            ) { loadWallpaperBitmap(context, source) }
+            ) { loadWallpaperBitmap(context, source, maxDimension = 1440)?.apply { prepareToDraw() } }
           }
         value = source to loaded
       }.value
@@ -193,11 +191,6 @@ data class WallpaperEditorScreen(
     val bitmap = loadedWallpaper?.takeIf { it.first == selectedSource }?.second
     // Cached thumbnail (owned by WallpaperThumbnailCache, never recycled here) shown while the full bitmap loads.
     val placeholderBitmap = remember(selectedSource) { WallpaperThumbnailCache.peekBitmap(selectedSource) }
-    val fullPreviewAlpha by animateFloatAsState(
-      targetValue = if (bitmap != null) 1f else 0f,
-      animationSpec = tween(durationMillis = 180),
-      label = "wallpaperPreviewFull",
-    )
     val isNoneSelected = selectedSource.isBlank()
     val isCustomSelected = selectedSource.isNotBlank() && !WallpaperPreset.isPresetUri(selectedSource)
     val customPicker =
@@ -217,18 +210,6 @@ data class WallpaperEditorScreen(
           scaleMode = WallpaperScaleMode.Fit
         }
       }
-    DisposableEffect(bitmap) {
-      val displayedBitmap = bitmap
-      onDispose {
-        if (displayedBitmap != null) {
-          Handler(Looper.getMainLooper()).postDelayed(
-            { if (!displayedBitmap.isRecycled) displayedBitmap.recycle() },
-            WALLPAPER_EDITOR_RECYCLE_DELAY_MS,
-          )
-        }
-      }
-    }
-
     Scaffold(
       topBar = {
         TopAppBar(
@@ -329,7 +310,7 @@ data class WallpaperEditorScreen(
       },
     ) { padding ->
       LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(padding).tvFocusGroup(),
+        modifier = Modifier.fillMaxSize().settingsScaffoldPadding(padding).tvFocusGroup(),
         contentPadding = settingsContentPadding(PaddingValues(16.dp)),
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
@@ -425,7 +406,7 @@ data class WallpaperEditorScreen(
                   .clip(frameShape)
                   .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                   .border(3.dp, MaterialTheme.colorScheme.outline, frameShape)
-                  .pointerInput(sourceUri, previewLocked) {
+                  .pointerInput(selectedSource, previewLocked) {
                     if (previewLocked) return@pointerInput
                     detectTransformGestures { _, pan, gestureZoom, _ ->
                       zoom = (zoom * gestureZoom).coerceIn(1f, 3f)
@@ -436,21 +417,7 @@ data class WallpaperEditorScreen(
                     }
                   },
             ) {
-              // The full wallpaper takes a moment to decode on every entry, so paint the cached
-              // thumbnail straight away and fade the full-resolution image in over it.
-              placeholderBitmap?.let { thumb ->
-                WallpaperImage(
-                  bitmap = thumb,
-                  zoom = zoom,
-                  offsetX = offsetX,
-                  offsetY = offsetY,
-                  scaleMode = scaleMode,
-                  blurRadius = blur,
-                  imageAlpha = alpha,
-                  modifier = Modifier.fillMaxSize(),
-                )
-              }
-              bitmap?.let { loaded ->
+              (bitmap ?: placeholderBitmap)?.let { loaded ->
                 WallpaperImage(
                   bitmap = loaded,
                   zoom = zoom,
@@ -459,7 +426,7 @@ data class WallpaperEditorScreen(
                   scaleMode = scaleMode,
                   blurRadius = blur,
                   imageAlpha = alpha,
-                  modifier = Modifier.fillMaxSize().graphicsLayer { this.alpha = fullPreviewAlpha },
+                  modifier = Modifier.fillMaxSize(),
                 )
               }
               if (isNoneSelected) {
@@ -537,7 +504,7 @@ data class WallpaperEditorScreen(
                     scaleMode = WallpaperScaleMode.Fit
                   },
                 ) {
-                  Canvas(modifier = Modifier.fillMaxSize()) { drawWallpaperPreset(wallpaperPreset) }
+                  WallpaperPresetThumbnail(wallpaperPreset)
                 }
               }
               item(key = "wallpaper_custom") {
@@ -926,5 +893,3 @@ private val ASPECT_RATIO_PRESETS =
     AspectPreset("1:1", 1f),
     AspectPreset("16:9", 16f / 9f),
   )
-
-private const val WALLPAPER_EDITOR_RECYCLE_DELAY_MS = 120L

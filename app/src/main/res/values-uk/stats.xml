@@ -36,6 +36,12 @@
   <string name="stats_lua_resolution">Роздільність:</string>
   <string name="stats_lua_output_resolution">Роздільність виводу:</string>
   <string name="stats_lua_format">Формат:</string>
+  <string name="stats_lua_render_target">Ціль рендерингу:</string>
+  <string name="stats_lua_dolby_vision">Dolby Vision:</string>
+  <string name="stats_lua_bl_decoder">Декодер BL:</string>
+  <string name="stats_lua_el_decoder">Декодер EL:</string>
+  <string name="stats_lua_fel_frames">Кадри FEL:</string>
+  <string name="stats_lua_decoder_output">Вивід декодера:</string>
   <string name="stats_lua_levels">Рівні:</string>
   <string name="stats_lua_chroma_loc">Положення колірності:</string>
   <string name="stats_lua_colormatrix">Колірна матриця:</string>
@@ -57,6 +63,7 @@
   <string name="stats_lua_timecode" formatted="false">Часовий код %s:</string>
   <string name="stats_lua_estimated_smpte">Оцінений SMPTE</string>
   <string name="stats_lua_bitrate">Бітрейт:</string>
+  <string name="stats_lua_gpu_load">Завантаження GPU:</string>
   <string name="stats_lua_filters">Фільтри:</string>
   <string name="stats_lua_target_fps" formatted="false">ціль: %d кадр/с</string>
   <string name="stats_lua_s_synthesis_s" formatted="false">%.1f/с, синтез %.1f/с</string>

@@ -8,20 +8,17 @@ import android.text.format.DateUtils
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TimeInput
-import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -43,9 +40,9 @@ internal fun MusicSleepTimerSheet(onDismissRequest: () -> Unit) {
   val endOfSong by PlaybackSession.sleepAtSongEnd.collectAsStateWithLifecycle()
   var showCustom by rememberSaveable { mutableStateOf(false) }
 
+  // Applying a timer keeps the sheet open so the remaining time stays visible.
   fun selectDuration(seconds: Int) {
     PlaybackSession.startSleepTimer(seconds)
-    onDismissRequest()
   }
 
   PlayerSheet(onDismissRequest = onDismissRequest, title = stringResource(R.string.timer_title)) {
@@ -64,34 +61,27 @@ internal fun MusicSleepTimerSheet(onDismissRequest: () -> Unit) {
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        musicSleepTimerPresets.forEach { minutes ->
-          FilterChip(
-            selected = false,
-            onClick = { selectDuration(minutes * 60) },
-            label = {
-              Text(
-                if (minutes == 60) {
-                  stringResource(R.string.timer_one_hour_short)
-                } else {
-                  stringResource(R.string.generic_minutes_short, minutes)
-                },
-              )
-            },
-          )
-        }
-        FilterChip(
-          selected = false,
-          onClick = { showCustom = true },
-          label = { Text(stringResource(R.string.timer_custom)) },
-        )
-        FilterChip(
-          selected = endOfSong,
+      PlayerConnectedGrid(count = musicSleepTimerPresets.size + 2, minCellWidth = 96.dp) { index, shape ->
+        val minutes = musicSleepTimerPresets.getOrNull(index)
+        val custom = index == musicSleepTimerPresets.size
+        PlayerConnectedOption(
+          shape = shape,
+          selected = minutes == null && !custom && endOfSong,
           onClick = {
-            PlaybackSession.startSleepTimerAtSongEnd()
-            onDismissRequest()
+            when {
+              minutes != null -> selectDuration(minutes * 60)
+              custom -> showCustom = true
+              else -> PlaybackSession.startSleepTimerAtSongEnd()
+            }
           },
-          label = { Text(stringResource(R.string.timer_end_of_song)) },
+          label = {
+            Text(when {
+              minutes == 60 -> stringResource(R.string.timer_one_hour_short)
+              minutes != null -> stringResource(R.string.generic_minutes_short, minutes)
+              custom -> stringResource(R.string.timer_custom)
+              else -> stringResource(R.string.timer_end_of_song)
+            })
+          },
         )
       }
       if (remainingTime > 0 || endOfSong) {
@@ -104,32 +94,35 @@ internal fun MusicSleepTimerSheet(onDismissRequest: () -> Unit) {
     MusicSleepTimerTimeDialog(
       remainingTime = remainingTime,
       onDismissRequest = { showCustom = false },
-      onConfirm = { selectDuration(it) },
+      onConfirm = {
+        selectDuration(it)
+        showCustom = false
+      },
     )
   }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MusicSleepTimerTimeDialog(
   remainingTime: Int,
   onDismissRequest: () -> Unit,
   onConfirm: (Int) -> Unit,
 ) {
-  val initialMinutes = ((remainingTime + 59) / 60).coerceIn(0, 23 * 60 + 59)
-  val state = rememberTimePickerState(initialMinutes / 60, initialMinutes % 60, is24Hour = true)
-  val seconds = state.hour * 3600 + state.minute * 60
+  var minutes by remember { mutableIntStateOf(initialSleepTimerMinutes(remainingTime)) }
   AppAlertDialog(
     onDismissRequest = onDismissRequest,
-    title = { Text(stringResource(R.string.timer_picker_enter_timer)) },
-    text = { TimeInput(state = state, modifier = Modifier.verticalScroll(rememberScrollState())) },
+    title = { Text(stringResource(R.string.timer_custom)) },
+    text = {
+      SleepTimerMinutesSlider(
+        valueMinutes = minutes,
+        onValueChange = { minutes = it },
+      )
+    },
     dismissButton = {
       AppDialogTextButton(onClick = onDismissRequest) { Text(stringResource(R.string.generic_cancel)) }
     },
     confirmButton = {
-      AppDialogTextButton(enabled = seconds > 0, onClick = {
-        onConfirm(seconds)
-      }) { Text(stringResource(R.string.generic_ok)) }
+      AppDialogTextButton(onClick = { onConfirm(minutes * 60) }) { Text(stringResource(R.string.generic_ok)) }
     },
   )
 }

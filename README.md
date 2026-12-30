@@ -110,7 +110,7 @@ mpvRx pushes the mpv-android experience further with deep customization, thermal
 
 | Feature | Description |
 |---|---|
-| **Shader-Based HDR Pipeline** | Powered by [hdr-toys](https://github.com/natural-harmonia-gropius/hdr-toys): Astra tone mapping and Bottosson gamut mapping, with the shader chains of its own profiles |
+| **Shader-Based HDR Pipeline** | Powered by [hdr-toys](https://github.com/natural-harmonia-gropius/hdr-toys): Astra tone mapping and Flores gamut mapping, with the shader chains of its own profiles |
 | **Five HDR Modes** | Linear Passthrough (hdr-toys HDR output, default), BT.2100 PQ (HDR10), BT.2100 HLG, BT.2020 gamut mapping, Linear HDR |
 | **SDR-to-HDR Boost** | Boost SDR content into HDR range when using Linear HDR pipeline |
 | **GPU Deband** | CPU (gradfun) or GPU deband with configurable iterations, threshold, range, grain |
@@ -231,6 +231,7 @@ mpvRx pushes the mpv-android experience further with deep customization, thermal
 | **"NEW" Badges** | Configurable threshold for new video indicators |
 | **Grid/List Layout** | Per-orientation column count settings |
 | **Multi-Protocol Network** | Built-in SMB, FTP, and WebDAV clients |
+| **Network Song Covers** | Songs on saved network connections use the folder's `cover.jpg`, `cover.png` or similar image in the player, mini player, notification and widget |
 | **Syncplay Rooms** | Join a Syncplay server room to synchronize pause, resume, seeking, and playback position with other viewers |
 | **Responsive & Dual-Pane Layouts** | Automatic grid sizing plus optional folder/settings dual-pane views on tablets |
 | **Audio Library Mode** | MediaStore and filesystem audio browsing with square artwork, metadata titles, and mixed sibling playlists |
@@ -247,8 +248,12 @@ mpvRx pushes the mpv-android experience further with deep customization, thermal
 | **Choose Your Music Source** | Switch the Music tab between local storage, Jellyfin, and Navidrome |
 | **Library Filters** | Exclude selected audio folders and set a minimum track duration |
 | **Dedicated Now Playing View** | Artwork, track metadata, playback controls, and an up-next queue in a music-focused layout |
+| **Swipe Artwork to Seek** | Optional. Swipe the cover to rewind or fast forward, as in videos, instead of changing songs |
+| **Tap Artwork Sides to Seek** | Tap the left or right side of the cover to rewind or fast forward by the tap seek duration; sliding still changes songs |
+| **Pinch Artwork** | Pinch the cover in to see the whole artwork in its own shape, and out to fill the square again. Not in immersive mode |
 | **Lyrics** | View local or embedded lyrics, fetch online lyrics from LRCLIB, and switch between available sources |
 | **Four Audio Visualizers** | Choose Blob, Galaxy, Cuboid, or Particle visualizations, with an optional audio-reactive wavy seekbar |
+| **Cue Sheets** | A UTF-8 `.cue` beside a single-file album adds its tracks as chapters, for local files and saved network connections; previous and next step through them |
 | **Audio Playlists & Favorites** | Create local audio playlists, keep favorite tracks together, and start normal or shuffled playback |
 | **Audio Information** | Tap the format chip below the seekbar for a copyable source-to-output report. Analyze supported local files to measure levels and export a spectrogram. |
 | **Audiobook Library** | Open the book icon in Music to import a file, selected files, or one book folder including disc subfolders; M4B is recognized |
@@ -487,6 +492,7 @@ Thank you to the player projects, music apps, libraries, and individual contribu
 | [Playback & player projects](CITATION.md#playback--player-projects) | mpv-android, mpvExtended, mpvKt, MpvRex, Next Player, Neo Player |
 | [Music & media apps](CITATION.md#music--media-apps) | PixelPlayer, Gramophone, AFinity, Chora, BitChord |
 | [Video processing & streaming](CITATION.md#video-processing--streaming) | hdr-toys, anacrolix/torrent |
+| Lyrics | [applemusic-like-lyrics](https://github.com/amll-dev/applemusic-like-lyrics), [taglib](https://github.com/Kyant0/taglib) |
 
 > Special thanks to [SunnyVishnu3](https://github.com/SunnyVishnu3) for the `yt-dlp` native integration and SDK 29+ bypass logic.
 

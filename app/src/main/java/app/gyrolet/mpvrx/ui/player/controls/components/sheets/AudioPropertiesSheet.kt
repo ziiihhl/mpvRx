@@ -129,6 +129,7 @@ internal fun AudioPropertiesSheet(
   val copied = copyCount > 0
   val copyLabel = stringResource(if (copied) R.string.audio_info_report_copied else R.string.audio_info_copy_report)
   PlayerSheet(
+    overlayCloseButton = false,
     onDismissRequest = onDismissRequest,
     title = sheetTitle,
     subtitle = subtitle,
@@ -182,6 +183,7 @@ internal fun AudioPropertiesSheet(
           modifier = Modifier.fillMaxWidth(),
           shape = rememberConnectedShape(0, 1, ConnectedLayout.Vertical),
           color = cardColor,
+          border = playerSheetBorder(false),
         ) {
           Row(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -201,6 +203,7 @@ internal fun AudioPropertiesSheet(
             modifier = Modifier.fillMaxWidth(),
             shape = rememberConnectedShape(index, sectionCount, ConnectedLayout.Vertical),
             color = cardColor,
+            border = playerSheetBorder(false),
           ) {
             AudioInfoGroup(
               section = section,
@@ -214,6 +217,7 @@ internal fun AudioPropertiesSheet(
               modifier = Modifier.fillMaxWidth(),
               shape = rememberConnectedShape(sections.size, sectionCount, ConnectedLayout.Vertical),
               color = cardColor,
+              border = playerSheetBorder(false),
             ) {
               Column {
                 PlayerSheetSectionHeader(stringResource(R.string.audio_info_analysis))

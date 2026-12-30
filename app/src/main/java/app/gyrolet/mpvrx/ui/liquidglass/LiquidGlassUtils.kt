@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
@@ -25,6 +26,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shape
@@ -49,14 +51,15 @@ import androidx.compose.ui.util.fastCoerceIn
 import app.gyrolet.mpvrx.preferences.AppearancePreferences
 import app.gyrolet.mpvrx.preferences.LiquidGlassHighlightStyle
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
-import app.gyrolet.mpvrx.ui.player.controls.PlayerButtonAlpha
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.BackdropEffectScope
+import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.colorControls
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.shadow.InnerShadow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.android.awaitFrame
@@ -79,15 +82,42 @@ internal val LocalPlayerHdrOutputEnabled = staticCompositionLocalOf { false }
  */
 internal val LocalPlayerLiquidGlassActive = staticCompositionLocalOf<Boolean?> { null }
 
+internal enum class LiquidGlassPlayerKind {
+  Video,
+  Audio,
+}
+
+/** Which player hosts this subtree; null outside players, where only the master toggle decides. */
+internal val LocalLiquidGlassPlayerKind = staticCompositionLocalOf<LiquidGlassPlayerKind?> { null }
+
+@Composable
+internal fun liquidGlassMasterAndKindEnabled(kind: LiquidGlassPlayerKind?): Boolean {
+  val preferences = koinInject<AppearancePreferences>()
+  val enabled by preferences.liquidGlassEnabled.collectAsState()
+  val inVideoPlayer by preferences.liquidGlassInVideoPlayer.collectAsState()
+  val inAudioPlayer by preferences.liquidGlassInAudioPlayer.collectAsState()
+  val kindEnabled =
+    when (kind) {
+      LiquidGlassPlayerKind.Video -> inVideoPlayer
+      LiquidGlassPlayerKind.Audio -> inAudioPlayer
+      null -> true
+    }
+  return enabled && kindEnabled
+}
+
 /**
  * Whether live Liquid Glass controls apply here. They fall back to their regular form when the
  * renderer cannot be sampled; panel materials separately retain a translucent, non-sampling fallback.
  */
 @Composable
-fun liquidGlassActive(): Boolean {
-  val enabled by koinInject<AppearancePreferences>().liquidGlassEnabled.collectAsState()
-  return enabled && LocalPlayerLiquidGlassActive.current != false
-}
+fun liquidGlassActive(): Boolean =
+  liquidGlassMasterAndKindEnabled(LocalLiquidGlassPlayerKind.current) &&
+    LocalPlayerLiquidGlassActive.current != false
+
+/** Kind-explicit variant for player roots that run before their kind local is provided. */
+@Composable
+internal fun liquidGlassActive(kind: LiquidGlassPlayerKind): Boolean =
+  liquidGlassMasterAndKindEnabled(kind) && LocalPlayerLiquidGlassActive.current != false
 
 object LiquidControlColors {
   val accent: Color
@@ -95,12 +125,92 @@ object LiquidControlColors {
   val content: Color
     @Composable get() = MaterialTheme.colorScheme.onSurface
   val surface: Color
-    @Composable get() =
-      MaterialTheme.colorScheme.surfaceContainerHigh.copy(
-        alpha = PlayerButtonAlpha.GLASS_CONTAINER,
-      )
+    @Composable get() = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
   val selectedSurface: Color
-    @Composable get() = accent.copy(alpha = PlayerButtonAlpha.SELECTED_GLASS_CONTAINER)
+    @Composable get() = accent.copy(alpha = 0.34f)
+}
+
+/**
+ * Adaptive stained Liquid Glass tint following Apple HIG's clear/tinted Liquid Glass guidance.
+ * Keeps resting controls luminous and translucent instead of opaque surface greys, gives
+ * selected toggles a subtle Monet tint, and elevates primary actions (e.g. Play/Pause).
+ */
+@Composable
+fun liquidGlassTint(
+  selected: Boolean = false,
+  pressed: Boolean = false,
+  prominent: Boolean = false,
+  enabled: Boolean = true,
+): Color {
+  val colors = MaterialTheme.colorScheme
+  return when {
+    !enabled -> colors.onSurface.copy(alpha = 0.05f)
+    prominent -> colors.primary.copy(alpha = if (pressed) 0.78f else 0.66f)
+    selected -> colors.primary.copy(alpha = if (pressed) 0.44f else 0.34f)
+    pressed -> colors.onSurface.copy(alpha = 0.16f)
+    else -> colors.onSurface.copy(alpha = 0.08f)
+  }
+}
+
+/**
+ * Shared optical Liquid Glass surface for player & lyrics controls, matching the owner's
+ * Home/Music/Profile navigation bar optics (24dp lens refraction, 0.58f ambient specular
+ * highlight, remembered Highlight/Shadow/InnerShadow objects, optional layerBlock motion).
+ */
+@Composable
+fun Modifier.controlLiquidGlassSurface(
+  shape: Shape,
+  tintColor: Color,
+  shadowElevation: Dp = 8.dp,
+  glowStrength: Float = 1f,
+  shapeProvider: (() -> Shape)? = null,
+  layerBlock: (GraphicsLayerScope.() -> Unit)? = null,
+): Modifier {
+  val backdrop = LocalKyantPlayerBackdrop.current ?: return this
+  val glassSettings = rememberLiquidGlassSettings()
+  val reducedMotion = app.gyrolet.mpvrx.ui.theme.AppMotion.playerReducedMotion()
+  val currentShape = shapeProvider ?: { shape }
+  val highlight =
+    remember(glassSettings, reducedMotion, glowStrength) {
+      glassSettings.highlight(
+        Highlight.Ambient.copy(alpha = (if (reducedMotion) 0.28f else 0.58f) * glowStrength),
+      )
+    }
+  val shadow =
+    remember(shadowElevation, glowStrength) {
+      com.kyant.backdrop.shadow.Shadow(
+        radius = shadowElevation,
+        color = Color.Black.copy(alpha = 0.14f * glowStrength),
+      )
+    }
+  val innerShadow =
+    remember(glowStrength) {
+      InnerShadow(
+        radius = 2.dp,
+        color = Color.White.copy(alpha = 0.18f * glowStrength),
+      )
+    }
+  return drawBackdrop(
+    backdrop = backdrop,
+    shape = currentShape,
+    effects = {
+      liquidGlassEffects(
+        glassSettings,
+        blurRadius = 8.dp.toPx(),
+        refractionHeight = 24.dp.toPx(),
+        refractionAmount = 24.dp.toPx(),
+        vibrant = true,
+        refractionEnabled = !reducedMotion,
+      )
+    },
+    layerBlock = layerBlock,
+    highlight = { highlight },
+    shadow = { shadow },
+    innerShadow = { innerShadow },
+    onDrawSurface = {
+      drawShapeTint(currentShape(), glassSettings.surfaceColor(tintColor))
+    },
+  )
 }
 
 data class LiquidGlassSettings(
@@ -137,10 +247,15 @@ data class LiquidGlassSettings(
     )
 }
 
+internal val LocalGlassSettings = compositionLocalOf<LiquidGlassSettings?> { null }
+
 @Composable
-fun rememberLiquidGlassSettings(): LiquidGlassSettings {
+fun rememberLiquidGlassSettings(): LiquidGlassSettings =
+  LocalGlassSettings.current ?: collectGlassSettings(LocalPlayerHdrOutputEnabled.current)
+
+@Composable
+internal fun collectGlassSettings(hdrVideoOutput: Boolean): LiquidGlassSettings {
   val preferences = koinInject<AppearancePreferences>()
-  val hdrVideoOutput = LocalPlayerHdrOutputEnabled.current
   val opacity by preferences.liquidGlassOpacity.collectAsState()
   val blur by preferences.liquidGlassBlur.collectAsState()
   val refractionHeight by preferences.liquidGlassRefractionHeight.collectAsState()

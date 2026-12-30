@@ -28,6 +28,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -45,6 +46,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -101,6 +104,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -123,27 +127,39 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -156,12 +172,14 @@ import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.data.artwork.MotionArtworkQuery
 import app.gyrolet.mpvrx.domain.media.model.Video
 import app.gyrolet.mpvrx.domain.thumbnail.EmbeddedArtworkResolver
+import app.gyrolet.mpvrx.domain.thumbnail.calculateThumbnailSampleSize
 import app.gyrolet.mpvrx.domain.thumbnail.getArtwork
 import app.gyrolet.mpvrx.domain.thumbnail.isLocalArtworkSource
 import app.gyrolet.mpvrx.preferences.AppearancePreferences
 import app.gyrolet.mpvrx.preferences.AudioPreferences
 import app.gyrolet.mpvrx.preferences.AudioVisualizerStyle
 import app.gyrolet.mpvrx.preferences.BrowserPreferences
+import app.gyrolet.mpvrx.preferences.GesturePreferences
 import app.gyrolet.mpvrx.preferences.LyricsTranslationDisplayMode
 import app.gyrolet.mpvrx.preferences.PlayerButton
 import app.gyrolet.mpvrx.preferences.PlayerPreferences
@@ -172,7 +190,12 @@ import app.gyrolet.mpvrx.ui.browser.dialogs.toPlaylistCandidates
 import app.gyrolet.mpvrx.ui.icons.AnimatedIcon
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
+import app.gyrolet.mpvrx.ui.liquidglass.LiquidIconButton
 import app.gyrolet.mpvrx.ui.liquidglass.LocalKyantPlayerBackdrop
+import app.gyrolet.mpvrx.ui.liquidglass.connectedGlassRim
+import app.gyrolet.mpvrx.ui.liquidglass.controlLiquidGlassSurface
+import app.gyrolet.mpvrx.ui.liquidglass.liquidGlassActive
+import app.gyrolet.mpvrx.ui.liquidglass.liquidGlassTint
 import app.gyrolet.mpvrx.ui.liquidglass.outsideShadow
 import app.gyrolet.mpvrx.ui.player.AudioQuality
 import app.gyrolet.mpvrx.ui.player.BEST_PART_MIN_DURATION_MS
@@ -234,9 +257,16 @@ import app.gyrolet.mpvrx.ui.utils.rememberReorderFeedback
 import app.gyrolet.mpvrx.utils.device.DeviceFormFactor
 import app.gyrolet.mpvrx.utils.media.HttpUtils
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.shadow.InnerShadow
+import com.kyant.backdrop.shadow.Shadow
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.isActive
@@ -302,6 +332,24 @@ private object AudioPresentationMetadataCache {
     artworkUri: String?,
   ): String = "$pathOrUri\u0000${artworkUri.orEmpty()}"
 
+  private fun fullKey(
+    pathOrUri: String,
+    artworkUri: String?,
+    generator: app.gyrolet.mpvrx.preferences.ThumbnailGenerator,
+    revision: Long,
+  ): String = "${cacheKey(pathOrUri, artworkUri)}|$generator|$revision"
+
+  fun fromMemory(
+    pathOrUri: String?,
+    artworkUri: String?,
+    generator: app.gyrolet.mpvrx.preferences.ThumbnailGenerator,
+    revision: Long,
+  ): AudioPresentationMetadata? {
+    if (pathOrUri.isNullOrBlank()) return null
+    val key = fullKey(pathOrUri, artworkUri, generator, revision)
+    return synchronized(cache) { cache.get(key) }
+  }
+
   suspend fun resolve(
     context: android.content.Context,
     pathOrUri: String,
@@ -311,7 +359,7 @@ private object AudioPresentationMetadataCache {
     revision: Long,
   ): AudioPresentationMetadata =
     withContext(Dispatchers.IO) {
-      val key = "${cacheKey(pathOrUri, artworkUri)}|$generator|$revision"
+      val key = fullKey(pathOrUri, artworkUri, generator, revision)
       synchronized(cache) { cache.get(key) }?.let { return@withContext it }
 
       val networkSource =
@@ -322,12 +370,7 @@ private object AudioPresentationMetadataCache {
           AudioPresentationMetadata(
             artwork =
               EmbeddedArtworkResolver.decodeArtworkUri(context, artworkUri)
-                ?: repository.getThumbnailForNetworkSource(
-                  networkSource.connectionId,
-                  networkSource.path.value,
-                  512,
-                  512,
-                ),
+                ?: repository.getNetworkAudioArtwork(networkSource.connectionId, networkSource.path.value, 960),
             artist = null,
           )
         synchronized(cache) { if (activeRevision == revision) cache.put(key, loaded) }
@@ -345,10 +388,13 @@ private object AudioPresentationMetadataCache {
         !pathOrUri.startsWith("content://", ignoreCase = true) &&
         localFolderMotion == null
       ) {
-        return@withContext AudioPresentationMetadata(
-          artwork = repository.getArtwork(pathOrUri),
-          artist = null,
-        )
+        val loaded =
+          AudioPresentationMetadata(
+            artwork = repository.getArtwork(pathOrUri),
+            artist = null,
+          )
+        synchronized(cache) { if (activeRevision == revision) cache.put(key, loaded) }
+        return@withContext loaded
       }
       loadMutex.withLock {
         synchronized(cache) { cache.get(key) }?.let { return@withLock it }
@@ -489,15 +535,15 @@ internal fun rememberAudioPresentationMetadata(
   val generator by koinInject<BrowserPreferences>().thumbnailGenerator.collectAsState()
   AudioPresentationMetadataCache.invalidate(revision)
   var metadata by remember(pathOrUri, artworkUri, generator, revision) {
-    mutableStateOf<AudioPresentationMetadata?>(null)
+    mutableStateOf(AudioPresentationMetadataCache.fromMemory(pathOrUri, artworkUri, generator, revision))
   }
   LaunchedEffect(pathOrUri, artworkUri, generator, revision) {
-    metadata =
-      if (pathOrUri.isNullOrBlank()) {
-        null
-      } else {
+    if (pathOrUri.isNullOrBlank()) {
+      metadata = null
+    } else if (metadata == null) {
+      metadata =
         AudioPresentationMetadataCache.resolve(context, pathOrUri, artworkUri, repository, generator, revision)
-      }
+    }
   }
   return metadata
 }
@@ -516,7 +562,27 @@ internal fun rememberMpvAlbumArt(
       } else {
         withContext(Dispatchers.IO) {
           PlaybackSession.albumArtBytes()?.let { bytes ->
-            runCatching { android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+            runCatching {
+              // mpv album art can be a multi-megapixel embedded cover; sample it down instead of
+              // allocating the full decode (same bounds-first pattern as decodeRetrieverArtwork).
+              val bounds =
+                android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+              android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+              if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                null
+              } else {
+                android.graphics.BitmapFactory.decodeByteArray(
+                  bytes,
+                  0,
+                  bytes.size,
+                  android.graphics.BitmapFactory.Options().apply {
+                    inSampleSize =
+                      calculateThumbnailSampleSize(bounds.outWidth, bounds.outHeight, 1024)
+                    inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+                  },
+                )
+              }
+            }.getOrNull()
           }
         }
       }
@@ -849,6 +915,51 @@ private fun AudioSpectrumCaptureEffect(
   }
 }
 
+/** A pinch that ends below this share of its starting span shows the whole artwork. */
+private const val PINCH_FULL_ARTWORK_ZOOM = 0.8f
+
+/**
+ * Sizes a cover card between its normal shape and the artwork's own [ratio]: at [progress] 0 the
+ * square (or, without [square], the whole area), at 1 the largest box of that ratio that fits.
+ */
+private fun Modifier.artworkShape(
+  progress: () -> Float,
+  ratio: Float,
+  square: Boolean,
+  heightFirst: Boolean,
+): Modifier =
+  layout { measurable, constraints ->
+    val normal =
+      if (square) {
+        constraints.aspectFit(1f, heightFirst)
+      } else {
+        IntSize(constraints.maxWidth, constraints.maxHeight)
+      }
+    val full = constraints.aspectFit(ratio, heightFirst || !square)
+    val t = progress().coerceIn(0f, 1f)
+    val width = (normal.width + (full.width - normal.width) * t).roundToInt()
+    val height = (normal.height + (full.height - normal.height) * t).roundToInt()
+    val placeable = measurable.measure(Constraints.fixed(width, height))
+    layout(width, height) { placeable.place(0, 0) }
+  }
+
+private fun Bitmap?.artworkRatio(): Float =
+  this?.takeIf { it.width > 0 && it.height > 0 }?.let { it.width.toFloat() / it.height } ?: 1f
+
+/** The size Modifier.aspectRatio would give within these constraints. */
+private fun Constraints.aspectFit(
+  ratio: Float,
+  heightFirst: Boolean,
+): IntSize {
+  val byWidth = if (hasBoundedWidth) IntSize(maxWidth, (maxWidth / ratio).roundToInt()) else null
+  val byHeight = if (hasBoundedHeight) IntSize((maxHeight * ratio).roundToInt(), maxHeight) else null
+  val candidates = if (heightFirst) listOf(byHeight, byWidth) else listOf(byWidth, byHeight)
+  return candidates.firstOrNull { it != null && it.width <= maxWidth && it.height <= maxHeight }
+    ?: byWidth
+    ?: byHeight
+    ?: IntSize(minWidth, minHeight)
+}
+
 @Composable
 private fun CoverArtCardImage(
   bitmap: Bitmap?,
@@ -983,6 +1094,52 @@ private fun Modifier.landscapeArtworkVignette(
     }
   }
 
+private fun Modifier.artworkParallaxFrame(
+  cardOffset: () -> Float,
+  stride: Float,
+  reducedMotion: Boolean,
+  scaleDown: Boolean = false,
+  visible: () -> Boolean = { true },
+): Modifier =
+  graphicsLayer {
+    if (!visible()) {
+      alpha = 0f
+      return@graphicsLayer
+    }
+    val offset = cardOffset()
+    translationX = offset
+    if (!reducedMotion && stride > 0f) {
+      val progress = (abs(offset) / stride).coerceIn(0f, 1f)
+      if (scaleDown) {
+        val scale = 1f - 0.06f * progress
+        scaleX = scale
+        scaleY = scale
+        alpha = 1f - 0.15f * progress
+      } else {
+        alpha = 1f
+      }
+    } else {
+      alpha = 1f
+    }
+  }
+
+private fun Modifier.artworkParallaxContent(
+  cardOffset: () -> Float,
+  stride: Float,
+  reducedMotion: Boolean,
+  parallaxFactor: Float = 0.14f,
+): Modifier =
+  graphicsLayer {
+    if (!reducedMotion && stride > 0f) {
+      val offset = cardOffset()
+      val progress = (abs(offset) / stride).coerceIn(0f, 1f)
+      val scale = 1f + parallaxFactor * 2f * progress
+      scaleX = scale
+      scaleY = scale
+      translationX = -offset * parallaxFactor
+    }
+  }
+
 @Composable
 private fun ImmersiveArtworkBackground(
   bitmap: Bitmap?,
@@ -993,7 +1150,7 @@ private fun ImmersiveArtworkBackground(
   isPlaying: Boolean,
   landscape: Boolean,
   artworkTopShade: Modifier,
-  swipeOffset: androidx.compose.runtime.State<Float>,
+  swipeOffset: () -> Float,
   previousBitmap: Bitmap?,
   previousArtworkUrl: String?,
   nextBitmap: Bitmap?,
@@ -1002,15 +1159,6 @@ private fun ImmersiveArtworkBackground(
   hasNext: Boolean,
 ) {
   val reducedMotion = AppMotion.playerReducedMotion()
-  val direction by remember(swipeOffset) {
-    derivedStateOf {
-      when {
-        swipeOffset.value > 0f -> 1
-        swipeOffset.value < 0f -> -1
-        else -> 0
-      }
-    }
-  }
   BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
     val artworkHeight = if (landscape) maxHeight else minOf(maxHeight * 0.64f, maxWidth * 1.7f)
     val viewportWidth = constraints.maxWidth.toFloat()
@@ -1044,32 +1192,47 @@ private fun ImmersiveArtworkBackground(
           }
         }.then(artworkTopShade),
     ) {
-      if (direction > 0 && hasPrevious) {
+      if (hasPrevious) {
+        val prevOffset = { -viewportWidth + swipeOffset().coerceIn(0f, viewportWidth) }
         Box(
-          Modifier.fillMaxSize().graphicsLayer {
-            translationX = -viewportWidth + swipeOffset.value.coerceIn(0f, viewportWidth)
-          },
+          Modifier
+            .fillMaxSize()
+            .artworkParallaxFrame(prevOffset, viewportWidth, reducedMotion, visible = { swipeOffset() > 0f })
+            .clipToBounds(),
         ) {
-          CoverArtCardImage(bitmap = previousBitmap, artworkUrl = previousArtworkUrl)
+          CoverArtCardImage(
+            bitmap = previousBitmap,
+            artworkUrl = previousArtworkUrl,
+            modifier = Modifier.artworkParallaxContent(prevOffset, viewportWidth, reducedMotion, parallaxFactor = 0.12f),
+          )
         }
       }
-      if (direction < 0 && hasNext) {
+      if (hasNext) {
+        val nextOffset = { viewportWidth + swipeOffset().coerceIn(-viewportWidth, 0f) }
         Box(
-          Modifier.fillMaxSize().graphicsLayer {
-            translationX = viewportWidth + swipeOffset.value.coerceIn(-viewportWidth, 0f)
-          },
+          Modifier
+            .fillMaxSize()
+            .artworkParallaxFrame(nextOffset, viewportWidth, reducedMotion, visible = { swipeOffset() < 0f })
+            .clipToBounds(),
         ) {
-          CoverArtCardImage(bitmap = nextBitmap, artworkUrl = nextArtworkUrl)
+          CoverArtCardImage(
+            bitmap = nextBitmap,
+            artworkUrl = nextArtworkUrl,
+            modifier = Modifier.artworkParallaxContent(nextOffset, viewportWidth, reducedMotion, parallaxFactor = 0.12f),
+          )
         }
+      }
+      val currentOffset = {
+        swipeOffset().coerceIn(
+          if (hasNext) -viewportWidth else 0f,
+          if (hasPrevious) viewportWidth else 0f,
+        )
       }
       Box(
-        Modifier.fillMaxSize().graphicsLayer {
-          translationX =
-            swipeOffset.value.coerceIn(
-              if (hasNext) -viewportWidth else 0f,
-              if (hasPrevious) viewportWidth else 0f,
-            )
-        },
+        Modifier
+          .fillMaxSize()
+          .artworkParallaxFrame(currentOffset, viewportWidth, reducedMotion)
+          .clipToBounds(),
       ) {
         CoverArtCardImage(
           bitmap = bitmap,
@@ -1080,6 +1243,7 @@ private fun ImmersiveArtworkBackground(
           // inset the square cover on a plain backdrop, which left a small clip in a blank area.
           remoteMotionQuery = remoteMotionQuery.takeUnless { reducedMotion },
           isPlaying = isPlaying && !reducedMotion,
+          modifier = Modifier.artworkParallaxContent(currentOffset, viewportWidth, reducedMotion, parallaxFactor = 0.12f),
         )
       }
     }
@@ -1135,18 +1299,17 @@ fun AudioPlayerControls(
   var restoreInPlaceLyrics by rememberSaveable { mutableStateOf(false) }
   var tabletDualPaneTab by rememberSaveable { mutableIntStateOf(0) }
   var isLyricsFullscreen by remember { mutableStateOf(false) }
-  var lastUserInteractionTime by remember { mutableLongStateOf(System.currentTimeMillis()) }
+  val lastUserInteractionTime = remember { mutableLongStateOf(System.currentTimeMillis()) }
 
+  // Fullscreen is manual now (footer button): taps only refresh the inactivity timer for
+  // controls auto-hide and must not exit fullscreen out from under the reader.
   val resetInactivityTimer = {
-    lastUserInteractionTime = System.currentTimeMillis()
-    if (isLyricsFullscreen) {
-      isLyricsFullscreen = false
-    }
+    lastUserInteractionTime.value = System.currentTimeMillis()
   }
 
   BackHandler(enabled = isLyricsFullscreen || showInPlaceLyrics) {
     if (isLyricsFullscreen) {
-      resetInactivityTimer()
+      isLyricsFullscreen = false
     } else if (showInPlaceLyrics) {
       showInPlaceLyrics = false
     }
@@ -1289,7 +1452,9 @@ fun AudioPlayerControls(
     }
 
   val audioPreferences = koinInject<AudioPreferences>()
+  val gesturePreferences = koinInject<GesturePreferences>()
   val immersiveArtworkEnabled by audioPreferences.immersiveArtwork.collectAsState()
+  val fullArtwork by audioPreferences.fullArtwork.collectAsState()
   val animatedAlbumArtwork by audioPreferences.animatedAlbumArtwork.collectAsState()
   val highQualityArtwork by audioPreferences.highQualityArtwork.collectAsState()
   val artworkQuery =
@@ -1306,6 +1471,23 @@ fun AudioPlayerControls(
   // cached the embedded art shows, and it stays when no catalogue knows the song.
   val highQualityCover = rememberHighQualityArtwork(artworkQuery?.takeIf { highQualityArtwork })
   val albumArtBitmap = highQualityCover ?: embeddedAlbumArt
+  val artworkRevision by koinInject<app.gyrolet.mpvrx.domain.thumbnail.ThumbnailRepository>()
+    .cacheRevision
+    .collectAsState()
+  var activeCoverOverride by remember(artworkRevision) { mutableStateOf<Bitmap?>(null) }
+  // A swipe changes the track on release and its card then slides home. Until the new track's
+  // own art arrives, that card keeps showing the cover it was dragged in with.
+  val swipeHandoff = remember { ArtworkSwipeHandoff() }
+  LaunchedEffect(queueState.currentItem?.queueEntryId, albumArtBitmap, currentAudioPresentation) {
+    if (swipeHandoff.inFlight && (albumArtBitmap == null || albumArtBitmap === swipeHandoff.outgoingArtwork)) {
+      return@LaunchedEffect
+    }
+    if (albumArtBitmap == null && currentAudioPresentation == null && swipeHandoff.outgoingArtwork != null) {
+      return@LaunchedEffect
+    }
+    activeCoverOverride = null
+  }
+  val displayAlbumArtBitmap = activeCoverOverride ?: albumArtBitmap
   val appearancePreferences = koinInject<AppearancePreferences>()
   val audioVisualizerStyle by audioPreferences.audioVisualizerStyle.collectAsState()
   val audioWavySeekbar by audioPreferences.audioWavySeekbar.collectAsState()
@@ -1321,19 +1503,18 @@ fun AudioPlayerControls(
     }
   val artworkPalette by produceState(
     initialValue = palette,
-    key1 = albumArtBitmap,
+    key1 = displayAlbumArtBitmap,
     key2 = palette,
   ) {
-    val artwork = albumArtBitmap
-    value = palette
-    value =
-      if (artwork == null) {
-        palette
-      } else {
+    val artwork = displayAlbumArtBitmap
+    if (artwork == null) {
+      value = palette
+    } else {
+      value =
         withContext(Dispatchers.Default) {
           runCatching { artworkVisualizerPalette(artwork, palette) }.getOrDefault(palette)
         }
-      }
+    }
   }
 
   val isPlaying = paused == false
@@ -1346,17 +1527,18 @@ fun AudioPlayerControls(
       currentItem?.durationSeconds?.takeIf { it > 0 }?.toFloat() ?: 0f
     }
   val currentVolumePercent by viewModel.currentVolumePercent.collectAsState()
+  val showVolumeSlider by audioPreferences.showVolumeSlider.collectAsState()
   val volumeScale = currentVolumePercent / 100f
   val visualizerFeatures = rememberAudioVisualizerFeatures(isPlaying, volumeScale)
 
   // Hardware buttons, Bluetooth devices and system panels can change STREAM_MUSIC without
-  // going through the player's volume callbacks. Keep the visualizer's gain synchronized while
-  // the player is on screen; nothing draws that gain during background playback.
-  LaunchedEffect(viewModel, isPlaying, lifecycleOwner) {
+  // going through the player's volume callbacks. Keep the visualizer's gain and volume slider
+  // synchronized while the player is on screen; nothing draws that gain during background playback.
+  LaunchedEffect(viewModel, isPlaying, showVolumeSlider, lifecycleOwner) {
     lifecycleOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
       viewModel.syncCurrentVolumeState()
-      while (isPlaying && isActive) {
-        kotlinx.coroutines.delay(200L)
+      while ((isPlaying || showVolumeSlider) && isActive) {
+        kotlinx.coroutines.delay(if (isPlaying) 200L else 400L)
         viewModel.syncCurrentVolumeState()
       }
     }
@@ -1415,6 +1597,16 @@ fun AudioPlayerControls(
       viewModel.resolveChapterIndex(chapters, seconds, pendingChapterSeekState.value)
     }
   }
+  val songChapters by viewModel.chapters.collectAsState()
+  val songChapterIndex by remember(isAudiobook, songChapters) {
+    derivedStateOf {
+      if (isAudiobook || songChapters.size < 2) {
+        -1
+      } else {
+        viewModel.resolveChapterIndex(songChapters, filePosition.value, pendingChapterSeekState.value)
+      }
+    }
+  }
   val seekbarChapters =
     remember(chapters, showChapterIndicators) {
       if (showChapterIndicators) chapters.toImmutableList() else persistentListOf()
@@ -1428,10 +1620,12 @@ fun AudioPlayerControls(
   val isPortrait = configuration.orientation == Configuration.ORIENTATION_PORTRAIT
   // Orientation-independent, as sw600dp and every other tablet check in the app are: screenWidthDp
   // is the width of the current rotation, so it makes any phone held sideways a tablet.
+  val isTablet = configuration.smallestScreenWidthDp >= 600
   val dualPaneForTablet by audioPreferences.dualPaneForTablet.collectAsState()
   val useDualPane =
-    configuration.smallestScreenWidthDp >= 600 &&
+    isTablet &&
       (dualPaneForTablet || isAudiobook || DeviceFormFactor.isTelevision(context))
+  val isPhoneLandscape = !isPortrait && !isTablet && !useDualPane
   val dualPaneLandscape = !isPortrait && useDualPane
   val dualPanePortrait = isPortrait && useDualPane
 
@@ -1450,43 +1644,40 @@ fun AudioPlayerControls(
     }
   }
 
-  LaunchedEffect(showInPlaceLyrics, isPlaying, useDualPane, lastUserInteractionTime) {
-    if (showInPlaceLyrics && !useDualPane && isPlaying) {
-      kotlinx.coroutines.delay(5000L)
-      isLyricsFullscreen = true
-    } else {
-      isLyricsFullscreen = false
-    }
-  }
+  // Lyrics fullscreen is entered/exited only through the lyrics footer button: auto-entering
+  // it after an idle stretch was removed because it hijacked the screen mid-reading.
 
   val ambientModeEnabled by audioPreferences.audioAmbientMode.collectAsState()
 
   val ambientColors by produceState<Pair<Color, Color>?>(
     initialValue = null,
-    key1 = albumArtBitmap,
+    key1 = displayAlbumArtBitmap,
     key2 = ambientModeEnabled,
   ) {
-    if (!ambientModeEnabled || albumArtBitmap == null) {
+    val artwork = displayAlbumArtBitmap
+    if (!ambientModeEnabled || artwork == null) {
       value = null
       return@produceState
     }
     withContext(Dispatchers.Default) {
       runCatching {
-        val palette = Palette.from(albumArtBitmap).maximumColorCount(16).generate()
-        val vibrant =
-          palette.getVibrantColor(
-            palette.getDominantColor(
-              palette.getMutedColor(0),
-            ),
-          )
-        val darkVibrant =
-          palette.getDarkVibrantColor(
-            palette.getDarkMutedColor(vibrant),
-          )
-        if (vibrant == 0 && darkVibrant == 0) return@runCatching null
+        val palette = Palette.from(artwork).maximumColorCount(16).generate()
+        // Tint the overlay with the artwork's prevailing colors (dominant/muted), not its most
+        // saturated accent: vibrant swatches skew red on covers with a small saturated detail.
+        // Lightness is capped so light covers still leave a dark enough backdrop for white text.
+        val dominant = palette.dominantSwatch?.rgb ?: 0
+        val muted = palette.mutedSwatch?.rgb ?: dominant
+        if (dominant == 0 && muted == 0) return@runCatching null
 
-        val topColor = Color(if (vibrant != 0) vibrant else darkVibrant).copy(alpha = 0.50f)
-        val bottomColor = Color(if (darkVibrant != 0) darkVibrant else vibrant).copy(alpha = 0.30f)
+        fun darkened(rgb: Int, maxLightness: Float): Color {
+          val hsl = FloatArray(3)
+          ColorUtils.colorToHSL(rgb, hsl)
+          if (hsl[2] > maxLightness) hsl[2] = maxLightness
+          return Color(ColorUtils.HSLToColor(hsl))
+        }
+
+        val topColor = darkened(if (dominant != 0) dominant else muted, 0.38f).copy(alpha = 0.50f)
+        val bottomColor = darkened(if (muted != 0) muted else dominant, 0.24f).copy(alpha = 0.30f)
         Pair(topColor, bottomColor)
       }.onSuccess { colors ->
         value = colors
@@ -1538,13 +1729,13 @@ fun AudioPlayerControls(
   // Visibility-independent insets keep the layout still while bars re-dispatch on resume.
   val stableInsets = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
   val hasArtwork =
-    albumArtBitmap != null ||
+    displayAlbumArtBitmap != null ||
       !currentArtworkUri.isNullOrBlank() ||
       currentAudioPresentation?.motionArtwork != null ||
       currentAudioPresentation?.folderMotionArtworkUri != null ||
       motionQuery != null
   val showImmersiveArtwork =
-    !useDualPane && immersiveArtworkEnabled && !showVisualizer && !showInPlaceLyrics && hasArtwork
+    !useDualPane && immersiveArtworkEnabled && !showVisualizer && (!showInPlaceLyrics || isPhoneLandscape) && hasArtwork
   val darkMode by appearancePreferences.darkMode.collectAsState()
   val systemDark = isSystemInDarkTheme()
   val useLightHeaderContent = darkMode == DarkMode.Dark || (darkMode == DarkMode.System && systemDark)
@@ -1573,23 +1764,43 @@ fun AudioPlayerControls(
       label = "immersive_artwork_surface",
     )
   val immersiveSurfaceColor = { immersiveSurface.value }
-  val artworkRevision by koinInject<app.gyrolet.mpvrx.domain.thumbnail.ThumbnailRepository>()
-    .cacheRevision
-    .collectAsState()
-  var activeCoverOverride by remember(artworkRevision) { mutableStateOf<Bitmap?>(null) }
-  // A swipe changes the track on release and its card then slides home. Until the new track's
-  // own art arrives, that card keeps showing the cover it was dragged in with.
-  val swipeHandoff = remember { ArtworkSwipeHandoff() }
-  LaunchedEffect(queueState.currentItem?.queueEntryId, albumArtBitmap) {
-    if (swipeHandoff.inFlight && (albumArtBitmap == null || albumArtBitmap === swipeHandoff.outgoingArtwork)) {
-      return@LaunchedEffect
-    }
-    activeCoverOverride = null
-  }
   val animatableOffsetX = remember { Animatable(0f) }
+  val dragOffsetX = remember { mutableFloatStateOf(Float.NaN) }
+  val swipeArtworkToSeek by audioPreferences.swipeArtworkToSeek.collectAsState()
+  // 0 is the normal cover card, 1 the artwork's own shape. Read during layout, so the change of
+  // shape after a pinch is animated without recomposing the player on every frame.
+  val fullArtworkProgress =
+    animateFloatAsState(
+      targetValue = if (fullArtwork && !showImmersiveArtwork) 1f else 0f,
+      animationSpec =
+        if (AppMotion.playerReducedMotion()) {
+          snap()
+        } else {
+          spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+        },
+      label = "full_artwork",
+    )
+  // Cropping a card that has the artwork's own shape already shows all of it. Fit only once the
+  // card has settled, for motion artwork whose shape differs from the cover's.
+  val fullArtworkSettled by remember { derivedStateOf { fullArtworkProgress.value >= 1f } }
+  val tapArtworkSideToSeek by audioPreferences.tapArtworkSideToSeek.collectAsState()
+  val doubleTapSeekAreaWidth by gesturePreferences.doubleTapSeekAreaWidth.collectAsState()
+  val swipeSeekSensitivity by playerPreferences.horizontalSwipeSensitivity.collectAsState()
+  var swipeSeekStart by remember { mutableStateOf<Float?>(null) }
+  var tapSeekStart by remember { mutableStateOf<Float?>(null) }
+  val artworkSeekState by viewModel.seekState.collectAsState()
+  LaunchedEffect(artworkSeekState.amount) {
+    if (artworkSeekState.amount != 0 && tapSeekStart != null) {
+      delay(1_200L)
+      tapSeekStart = null
+      viewModel.updateSeekAmount(0)
+    }
+  }
+  val currentSwipeOffset = remember { { dragOffsetX.floatValue.takeUnless(Float::isNaN) ?: animatableOffsetX.value } }
   val haptic = rememberAppHaptics()
   LaunchedEffect(queueState.currentItem?.queueEntryId, showImmersiveArtwork, isPortrait) {
-    if (!swipeHandoff.inFlight) animatableOffsetX.snapTo(0f)
+    tapSeekStart = null
+    if (!swipeHandoff.inFlight && dragOffsetX.floatValue.isNaN()) animatableOffsetX.snapTo(0f)
   }
   val nextItem = remember(queueState) { PlaybackQueueReducer.peekNext(queueState) }
   val prevItem = remember(queueState) { PlaybackQueueReducer.peekPrevious(queueState) }
@@ -1602,6 +1813,8 @@ fun AudioPlayerControls(
   val prevCoverBitmap = rememberAudioAlbumArt(prevItem?.originalUri, prevItem?.artworkUri)
   val swipeNextCoverBitmap by rememberUpdatedState(nextCoverBitmap ?: albumArtBitmap)
   val swipePrevCoverBitmap by rememberUpdatedState(prevCoverBitmap ?: albumArtBitmap)
+  val controlsBackdrop = rememberLayerBackdrop()
+  val liquidGlassEnabled = liquidGlassActive()
   BoxWithConstraints(
     Modifier
       .fillMaxSize()
@@ -1615,110 +1828,122 @@ fun AudioPlayerControls(
         } else {
           Modifier
         },
-      ).then(modifier)
-      .drawBehind { drawRect(immersiveSurface.value) }
-      .drawWithCache {
-        if (ambientModeEnabled &&
-          (animatedAmbientTop != Color.Transparent || animatedAmbientBottom != Color.Transparent)
-        ) {
-          val topColor = animatedAmbientTop
-          val bottomColor = animatedAmbientBottom
-          val radialGradient =
-            Brush.radialGradient(
-              colors = listOf(topColor, bottomColor, Color.Transparent),
-              center = Offset(size.width * 0.5f, size.height * if (showImmersiveArtwork) 0.55f else 0.25f),
-              radius = size.width * 1.3f,
-            )
-          val linearGradient =
-            Brush.verticalGradient(
-              colors =
-                listOf(
-                  topColor.copy(alpha = topColor.alpha * 0.65f),
-                  bottomColor.copy(alpha = bottomColor.alpha * 0.35f),
-                  Color.Transparent,
-                ),
-              startY = if (showImmersiveArtwork) size.height * 0.35f else 0f,
-              endY = size.height * if (showImmersiveArtwork) 1f else 0.80f,
-            )
-          onDrawBehind {
-            drawRect(radialGradient)
-            drawRect(linearGradient)
-          }
-        } else {
-          onDrawBehind {}
-        }
-      },
+      ).then(modifier),
   ) {
     val immersiveViewportWidthPx = constraints.maxWidth.toFloat()
-    if (showImmersiveArtwork) {
-      ImmersiveArtworkBackground(
-        bitmap = activeCoverOverride ?: albumArtBitmap,
-        artworkUrl = currentArtworkUri?.takeUnless { isLocalArtworkSource(currentMediaSource) },
-        motionArtwork = currentAudioPresentation?.motionArtwork?.takeIf { activeCoverOverride == null },
-        localMotionArtworkUri =
-          currentAudioPresentation?.folderMotionArtworkUri?.takeIf {
-            activeCoverOverride == null
-          },
-        remoteMotionQuery = motionQuery?.takeIf { activeCoverOverride == null },
-        isPlaying = isPlaying,
-        landscape = !isPortrait,
-        artworkTopShade = landscapeTopShade,
-        swipeOffset = animatableOffsetX.asState(),
-        previousBitmap = swipePrevCoverBitmap,
-        previousArtworkUrl =
-          prevItem?.artworkUri?.takeIf {
-            it.isNotBlank() && !isLocalArtworkSource(prevItem.originalUri)
-          },
-        nextBitmap = swipeNextCoverBitmap,
-        nextArtworkUrl =
-          nextItem?.artworkUri?.takeIf {
-            it.isNotBlank() && !isLocalArtworkSource(nextItem.originalUri)
-          },
-        hasPrevious = prevItem != null,
-        hasNext = nextItem != null,
-      )
+    Box(
+      Modifier
+        .fillMaxSize()
+        .then(if (liquidGlassEnabled) Modifier.layerBackdrop(controlsBackdrop) else Modifier)
+        .drawBehind { drawRect(immersiveSurface.value) }
+        .drawWithCache {
+          if (ambientModeEnabled &&
+            (animatedAmbientTop != Color.Transparent || animatedAmbientBottom != Color.Transparent)
+          ) {
+            val topColor = animatedAmbientTop
+            val bottomColor = animatedAmbientBottom
+            val radialGradient =
+              Brush.radialGradient(
+                colors = listOf(topColor, bottomColor, Color.Transparent),
+                center = Offset(size.width * 0.5f, size.height * if (showImmersiveArtwork) 0.55f else 0.25f),
+                radius = size.width * 1.3f,
+              )
+            val linearGradient =
+              Brush.verticalGradient(
+                colors =
+                  listOf(
+                    topColor.copy(alpha = topColor.alpha * 0.65f),
+                    bottomColor.copy(alpha = bottomColor.alpha * 0.35f),
+                    Color.Transparent,
+                  ),
+                startY = if (showImmersiveArtwork) size.height * 0.35f else 0f,
+                endY = size.height * if (showImmersiveArtwork) 1f else 0.80f,
+              )
+            onDrawBehind {
+              drawRect(radialGradient)
+              drawRect(linearGradient)
+            }
+          } else {
+            onDrawBehind {}
+          }
+        },
+    ) {
+      if (showImmersiveArtwork) {
+        ImmersiveArtworkBackground(
+          bitmap = activeCoverOverride ?: albumArtBitmap,
+          artworkUrl = currentArtworkUri?.takeUnless { isLocalArtworkSource(currentMediaSource) },
+          motionArtwork = currentAudioPresentation?.motionArtwork?.takeIf { activeCoverOverride == null },
+          localMotionArtworkUri =
+            currentAudioPresentation?.folderMotionArtworkUri?.takeIf {
+              activeCoverOverride == null
+            },
+          remoteMotionQuery = motionQuery?.takeIf { activeCoverOverride == null },
+          isPlaying = isPlaying,
+          landscape = !isPortrait,
+          artworkTopShade = landscapeTopShade,
+          swipeOffset = currentSwipeOffset,
+          previousBitmap = swipePrevCoverBitmap,
+          previousArtworkUrl =
+            prevItem?.artworkUri?.takeIf {
+              it.isNotBlank() && !isLocalArtworkSource(prevItem.originalUri)
+            },
+          nextBitmap = swipeNextCoverBitmap,
+          nextArtworkUrl =
+            nextItem?.artworkUri?.takeIf {
+              it.isNotBlank() && !isLocalArtworkSource(nextItem.originalUri)
+            },
+          hasPrevious = prevItem != null,
+          hasNext = nextItem != null,
+        )
+      }
+      if (isPortrait && showImmersiveArtwork) {
+        val protectedHeight = topInset + 54.dp
+        val vignetteHeight = protectedHeight + 112.dp
+        val fadeStart = protectedHeight / vignetteHeight
+        val vignette =
+          remember(headerShadeColor, fadeStart) {
+            Brush.verticalGradient(
+              0f to headerShadeColor.copy(alpha = 0.78f),
+              fadeStart to headerShadeColor.copy(alpha = 0.68f),
+              (fadeStart + (1f - fadeStart) * 0.5f) to headerShadeColor.copy(alpha = 0.24f),
+              1f to headerShadeColor.copy(alpha = 0f),
+            )
+          }
+        Box(Modifier.fillMaxWidth().height(vignetteHeight).background(vignette))
+      } else if (isPortrait && !showVisualizer && !showInPlaceLyrics) {
+        val headerFadeHeight = topInset + 144.dp
+        Box(
+          Modifier
+            .fillMaxWidth()
+            .height(headerFadeHeight)
+            .artworkHeaderVignette(immersiveSurfaceColor, headerFadeHeight),
+        )
+      }
     }
-    if (isPortrait && showImmersiveArtwork) {
-      val protectedHeight = topInset + 54.dp
-      val vignetteHeight = protectedHeight + 112.dp
-      val fadeStart = protectedHeight / vignetteHeight
-      val vignette =
-        remember(headerShadeColor, fadeStart) {
-          Brush.verticalGradient(
-            0f to headerShadeColor.copy(alpha = 0.78f),
-            fadeStart to headerShadeColor.copy(alpha = 0.68f),
-            (fadeStart + (1f - fadeStart) * 0.5f) to headerShadeColor.copy(alpha = 0.24f),
-            1f to headerShadeColor.copy(alpha = 0f),
-          )
-        }
-      Box(Modifier.fillMaxWidth().height(vignetteHeight).background(vignette))
-    } else if (isPortrait && !showVisualizer && !showInPlaceLyrics) {
-      val headerFadeHeight = topInset + 144.dp
-      Box(
-        Modifier
-          .fillMaxWidth()
-          .height(headerFadeHeight)
-          .artworkHeaderVignette(immersiveSurfaceColor, headerFadeHeight),
-      )
+    val sheetCollapseModifier: @Composable (Boolean) -> Modifier = { enabled ->
+      if (inAppSheet != null) {
+        // The live sheet moves with the finger, so it tracks the drag itself in window space.
+        Modifier.inAppMusicSheetDrag(
+          state = inAppSheet,
+          collapsing = true,
+          enabled = enabled,
+        )
+      } else {
+        Modifier.swipeDownToMiniPlayer(
+          mediaId = currentItem?.stableId,
+          enabled = enabled,
+          onMinimize = viewModel::minimizeToMiniPlayer,
+        )
+      }
     }
-    BoxWithConstraints(
+    CompositionLocalProvider(
+      LocalKyantPlayerBackdrop provides controlsBackdrop.takeIf { liquidGlassEnabled },
+    ) {
+      BoxWithConstraints(
       modifier =
         Modifier
           .then(
-            if (inAppSheet != null) {
-              // The live sheet moves with the finger, so it tracks the drag itself in window space.
-              Modifier.inAppMusicSheetDrag(
-                state = inAppSheet,
-                collapsing = true,
-                enabled = !isSheetOpen && !showInPlaceLyrics && !isLyricsFullscreen,
-              )
-            } else {
-              Modifier.swipeDownToMiniPlayer(
-                mediaId = currentItem?.stableId,
-                enabled = !isSheetOpen && !showInPlaceLyrics && !isLyricsFullscreen,
-                onMinimize = viewModel::minimizeToMiniPlayer,
-              )
-            },
+            sheetCollapseModifier(!isSheetOpen && !showInPlaceLyrics && !isLyricsFullscreen),
           ).fillMaxSize()
           .windowInsetsPadding(
             if (!isPortrait && !useDualPane) {
@@ -1767,44 +1992,62 @@ fun AudioPlayerControls(
           (abLoopA == null || abLoopB == null)
       val headerBar = @Composable {
         Box(modifier = Modifier.fillMaxWidth()) {
-          ReactiveIconButton(
-            onClick = {
-              if (isLyricsFullscreen) {
-                isLyricsFullscreen = false
-              } else if (showInPlaceLyrics) {
-                showInPlaceLyrics = false
+          val headerNavIcon =
+            if (showInPlaceLyrics || isLyricsFullscreen) {
+              Icons.RoundedFilled.ArrowBack
+            } else {
+              Icons.RoundedFilled.ExpandMore
+            }
+          val headerNavLabel =
+            stringResource(
+              if (showInPlaceLyrics || isLyricsFullscreen) {
+                R.string.back
               } else {
-                onBackPress()
-              }
-            },
-            modifier = Modifier.align(Alignment.CenterStart).size(audioHeaderSize),
-          ) {
-            Icon(
-              imageVector =
-                if (showInPlaceLyrics ||
-                  isLyricsFullscreen
-                ) {
-                  Icons.RoundedFilled.ArrowBack
-                } else {
-                  Icons.RoundedFilled.ExpandMore
-                },
-              contentDescription =
-                stringResource(
-                  if (showInPlaceLyrics ||
-                    isLyricsFullscreen
-                  ) {
-                    R.string.back
-                  } else {
-                    R.string.ui_close
-                  },
-                ),
-              tint = if (showImmersiveArtwork) immersiveHeaderContentColor else MaterialTheme.colorScheme.onSurface,
-              modifier = Modifier.size(if (showInPlaceLyrics || isLyricsFullscreen) 28.dp else 32.dp),
+                R.string.ui_close
+              },
             )
+          val headerNavClick = {
+            if (isLyricsFullscreen) {
+              isLyricsFullscreen = false
+            } else if (showInPlaceLyrics) {
+              showInPlaceLyrics = false
+            } else {
+              onBackPress()
+            }
+          }
+          val headerTint =
+            if (showImmersiveArtwork || edgeToEdgeVisualizer) {
+              immersiveHeaderContentColor
+            } else {
+              MaterialTheme.colorScheme.onSurface
+            }
+          if (liquidGlassEnabled) {
+            LiquidIconButton(
+              icon = headerNavIcon,
+              onClick = headerNavClick,
+              title = headerNavLabel,
+              tint = headerTint,
+              surfaceColor = liquidGlassTint(),
+              size = audioHeaderSize,
+              iconSize = if (showInPlaceLyrics || isLyricsFullscreen) 26.dp else 30.dp,
+              modifier = Modifier.align(Alignment.CenterStart),
+            )
+          } else {
+            ReactiveIconButton(
+              onClick = headerNavClick,
+              modifier = Modifier.align(Alignment.CenterStart).size(audioHeaderSize),
+            ) {
+              Icon(
+                imageVector = headerNavIcon,
+                contentDescription = headerNavLabel,
+                tint = headerTint,
+                modifier = Modifier.size(if (showInPlaceLyrics || isLyricsFullscreen) 28.dp else 32.dp),
+              )
+            }
           }
 
           val headerTextColor =
-            if (showImmersiveArtwork) {
+            if (showImmersiveArtwork || edgeToEdgeVisualizer) {
               immersiveHeaderContentColor.copy(alpha = 0.92f)
             } else {
               MaterialTheme.colorScheme.onSurfaceVariant
@@ -1821,7 +2064,7 @@ fun AudioPlayerControls(
                 logoHeight = 14.dp,
                 foreground = headerTextColor,
                 darkBackground =
-                  if (showImmersiveArtwork) {
+                  if (showImmersiveArtwork || edgeToEdgeVisualizer) {
                     immersiveHeaderContentColor.luminance() >= 0.45f
                   } else {
                     MaterialTheme.colorScheme.surface.luminance() < 0.45f
@@ -1862,18 +2105,31 @@ fun AudioPlayerControls(
             modifier = Modifier.align(Alignment.CenterEnd),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            ReactiveIconButton(
-              onClick = { onOpenSheet(Sheets.MediaInfo) },
-              onLongClick = if (isShortLandscape) null else ({ onOpenSheet(Sheets.AudioProperties) }),
-              onLongClickLabel = stringResource(R.string.audio_information_title),
-              modifier = Modifier.size(audioHeaderSize),
-            ) {
-              Icon(
-                imageVector = Icons.RoundedFilled.Info,
-                contentDescription = stringResource(R.string.ui_media_info),
-                tint = if (showImmersiveArtwork) immersiveHeaderContentColor else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(28.dp),
+            if (liquidGlassEnabled) {
+              LiquidIconButton(
+                icon = Icons.RoundedFilled.Info,
+                onClick = { onOpenSheet(Sheets.MediaInfo) },
+                onLongClick = { if (!isShortLandscape) onOpenSheet(Sheets.AudioProperties) },
+                title = stringResource(R.string.ui_media_info),
+                tint = headerTint,
+                surfaceColor = liquidGlassTint(),
+                size = audioHeaderSize,
+                iconSize = 24.dp,
               )
+            } else {
+              ReactiveIconButton(
+                onClick = { onOpenSheet(Sheets.MediaInfo) },
+                onLongClick = if (isShortLandscape) null else ({ onOpenSheet(Sheets.AudioProperties) }),
+                onLongClickLabel = stringResource(R.string.audio_information_title),
+                modifier = Modifier.size(audioHeaderSize),
+              ) {
+                Icon(
+                  imageVector = Icons.RoundedFilled.Info,
+                  contentDescription = stringResource(R.string.ui_media_info),
+                  tint = headerTint,
+                  modifier = Modifier.size(28.dp),
+                )
+              }
             }
           }
         }
@@ -1886,7 +2142,7 @@ fun AudioPlayerControls(
             visualizerModifier
               .then(if (showVisualizer) Modifier else Modifier.clipToBounds())
               .then(
-                if (showVisualizer || showInPlaceLyrics) {
+                if (showVisualizer || (showInPlaceLyrics && !isPhoneLandscape)) {
                   Modifier
                 } else {
                   Modifier.audioPlaybackGestures(
@@ -1900,25 +2156,15 @@ fun AudioPlayerControls(
           contentAlignment = Alignment.Center,
         ) {
           val containerWidthPx = constraints.maxWidth.toFloat()
-          // The drag offset moves every frame; composition only needs which neighbour is showing.
-          val swipeDirection by remember {
-            derivedStateOf {
-              val offset = animatableOffsetX.value
-              when {
-                offset > 0f -> 1
-                offset < 0f -> -1
-                else -> 0
-              }
-            }
-          }
 
-          if (showInPlaceLyrics && !useDualPane) {
+          if (showInPlaceLyrics && !useDualPane && !isPhoneLandscape) {
             app.gyrolet.mpvrx.ui.player.controls.components.LyricsView(
               viewModel = viewModel,
               modifier = Modifier.fillMaxSize(),
               isLyricsFullscreen = isLyricsFullscreen,
               onTap = resetInactivityTimer,
               onOpenTranslateSheet = { onOpenSheet(Sheets.LyricsTranslate) },
+              onToggleLyricsFullscreen = { isLyricsFullscreen = !isLyricsFullscreen },
             )
           } else {
             AnimatedContent(
@@ -1970,12 +2216,17 @@ fun AudioPlayerControls(
                   } else {
                     androidx.compose.ui.graphics.RectangleShape
                   }
-                val coverSize =
-                  if (isPortrait || useDualPane) {
-                    Modifier.aspectRatio(1f, matchHeightConstraintsFirst = dualPaneLandscape)
-                  } else {
-                    Modifier.fillMaxSize()
-                  }
+                // Pinched in, a cover takes its own shape instead of being cropped to fill the card.
+                val coverSize = { cover: Bitmap? ->
+                  Modifier.artworkShape(
+                    progress = { fullArtworkProgress.value },
+                    ratio = cover.artworkRatio(),
+                    square = isPortrait || useDualPane,
+                    heightFirst = dualPaneLandscape,
+                  )
+                }
+                val fitCover = isAudiobook || (fullArtworkSettled && !showImmersiveArtwork)
+                val coverScale = if (fitCover) ContentScale.Fit else ContentScale.Crop
                 val coverTopShade =
                   if (isPortrait) Modifier.artworkHeaderVignette(immersiveSurfaceColor, 120.dp) else Modifier
                 val density = LocalDensity.current
@@ -2014,26 +2265,77 @@ fun AudioPlayerControls(
                         isAudiobook,
                         isPortrait,
                         containerWidthPx,
+                        swipeArtworkToSeek,
+                        swipeSeekSensitivity,
                       ) {
                         if (showVisualizer || isAudiobook || swipeWidth <= 0f) return@pointerInput
-                        detectHorizontalDragGestures(
+                        if (swipeArtworkToSeek) {
+                          var seekTarget = 0f
+                          try {
+                            detectHorizontalDragGestures(
+                              onDragStart = {
+                                if (viewModel.preciseDuration.value > 0f) {
+                                  seekTarget = viewModel.precisePosition.value.coerceAtLeast(0f)
+                                  swipeSeekStart = seekTarget
+                                }
+                              },
+                              onDragEnd = {
+                                if (swipeSeekStart != null) viewModel.finishGestureSeek(seekTarget)
+                                swipeSeekStart = null
+                              },
+                              onDragCancel = {
+                                if (swipeSeekStart != null) viewModel.finishGestureSeek(seekTarget)
+                                swipeSeekStart = null
+                              },
+                              onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                if (swipeSeekStart != null) {
+                                  seekTarget = (seekTarget + dragAmount * swipeSeekSensitivity).coerceAtLeast(0f)
+                                  viewModel.gestureSeekTo(seekTarget)
+                                }
+                              },
+                            )
+                          } finally {
+                            if (swipeSeekStart != null) viewModel.finishGestureSeek(seekTarget)
+                            swipeSeekStart = null
+                          }
+                          return@pointerInput
+                        }
+                        val velocityTracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                        val flingVelocityThreshold = 1000f
+                        // Axis-locked: a mostly vertical drag (swipe down to minimise) must not
+                        // be read as a track change just because it leans a little sideways.
+                        detectAxisLockedHorizontalDragGestures(
                           onDragStart = {
-                            coroutineScope.launch { animatableOffsetX.stop() }
+                            velocityTracker.resetTracking()
+                            dragOffsetX.floatValue = animatableOffsetX.value
+                            coroutineScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                              animatableOffsetX.stop()
+                            }
                           },
                           onDragEnd = {
                             val threshold =
-                              (if (showImmersiveArtwork && !isPortrait) containerWidthPx else swipeWidth) * 0.25f
-                            val dragVal = animatableOffsetX.value
+                              (if (showImmersiveArtwork && !isPortrait) containerWidthPx else swipeWidth) * 0.3f
+                            val dragVal = currentSwipeOffset()
+                            val velocityX = velocityTracker.calculateVelocity().x
                             // +1 next, -1 previous, 0 back to rest.
                             val direction =
                               when {
-                                dragVal < -threshold && latestNextItem != null -> 1
-                                dragVal > threshold && latestPrevItem != null -> -1
+                                (dragVal < -threshold || (dragVal < 0f && velocityX < -flingVelocityThreshold)) &&
+                                  latestNextItem != null -> 1
+                                (dragVal > threshold || (dragVal > 0f && velocityX > flingVelocityThreshold)) &&
+                                  latestPrevItem != null -> -1
                                 else -> 0
                               }
                             if (direction == 0) {
-                              coroutineScope.launch {
-                                animatableOffsetX.animateTo(targetValue = 0f, animationSpec = swipeAnimationSpec)
+                              coroutineScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                                animatableOffsetX.snapTo(dragVal)
+                                dragOffsetX.floatValue = Float.NaN
+                                animatableOffsetX.animateTo(
+                                  targetValue = 0f,
+                                  animationSpec = swipeAnimationSpec,
+                                  initialVelocity = velocityX,
+                                )
                               }
                             } else {
                               haptic.pickup()
@@ -2042,11 +2344,12 @@ fun AudioPlayerControls(
                               // with it the change, leaving the player stuck on the old track.
                               val token = swipeHandoff.begin(latestAlbumArt)
                               activeCoverOverride = if (direction > 0) swipeNextCoverBitmap else swipePrevCoverBitmap
-                              coroutineScope.launch {
+                              coroutineScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                                 try {
                                   // The card that came in is the current one now; it slides home from
                                   // where it was let go instead of jumping.
                                   animatableOffsetX.snapTo(dragVal + direction * stride)
+                                  dragOffsetX.floatValue = Float.NaN
                                   if (direction > 0) {
                                     if (viewModel.hasPlaylistSupport()) {
                                       viewModel.playNext()
@@ -2060,106 +2363,236 @@ fun AudioPlayerControls(
                                       val _ = runCatching { PlaybackSession.command("playlist-prev") }
                                     }
                                   }
-                                  animatableOffsetX.animateTo(targetValue = 0f, animationSpec = swipeAnimationSpec)
+                                  animatableOffsetX.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = swipeAnimationSpec,
+                                    initialVelocity = velocityX,
+                                  )
                                 } finally {
-                                  if (swipeHandoff.end(token)) activeCoverOverride = null
+                                  val outgoing = swipeHandoff.outgoingArtwork
+                                  if (swipeHandoff.end(token) &&
+                                    ((latestAlbumArt != null && latestAlbumArt !== outgoing) ||
+                                      (latestAlbumArt == null && currentAudioPresentation != null))
+                                  ) {
+                                    activeCoverOverride = null
+                                  }
                                 }
                               }
                             }
                           },
                           onDragCancel = {
-                            coroutineScope.launch {
+                            val dragVal = currentSwipeOffset()
+                            coroutineScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                              animatableOffsetX.snapTo(dragVal)
+                              dragOffsetX.floatValue = Float.NaN
                               animatableOffsetX.animateTo(0f, swipeAnimationSpec)
                             }
                           },
                           onHorizontalDrag = { change, dragAmount ->
                             change.consume()
-                            coroutineScope.launch {
-                              val target = animatableOffsetX.value + dragAmount
-                              animatableOffsetX.snapTo(
-                                if (showImmersiveArtwork) {
-                                  target.coerceIn(
-                                    if (latestNextItem !=
-                                      null
-                                    ) {
-                                      -stride
-                                    } else {
-                                      0f
-                                    },
-                                    if (latestPrevItem != null) stride else 0f,
-                                  )
-                                } else {
-                                  target
-                                },
-                              )
-                            }
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            val target = currentSwipeOffset() + dragAmount
+                            dragOffsetX.floatValue =
+                              if (showImmersiveArtwork) {
+                                target.coerceIn(
+                                  if (latestNextItem != null) -stride else 0f,
+                                  if (latestPrevItem != null) stride else 0f,
+                                )
+                              } else {
+                                target
+                              }
                           },
                         )
+                      }.pointerInput(
+                        viewModel,
+                        tapArtworkSideToSeek,
+                        showVisualizer,
+                        isAudiobook,
+                        doubleTapSeekAreaWidth,
+                      ) {
+                        if (!tapArtworkSideToSeek || showVisualizer || isAudiobook || size.width <= 0) {
+                          return@pointerInput
+                        }
+                        // A tap must lose to the slide detector above: anything that moves past
+                        // the touch slop (or is held into a long press) is left unconsumed for it,
+                        // which either changes the song or swipe-seeks. Only a quick release
+                        // inside the slop seeks, by the gesture tap-seek duration, on the same
+                        // side areas the video player's tap gestures use.
+                        awaitEachGesture {
+                          val down = awaitFirstDown(requireUnconsumed = true)
+                          val areaFraction = (doubleTapSeekAreaWidth / 100f).coerceIn(0.01f, 0.5f)
+                          val isLeftSide = down.position.x < size.width * areaFraction
+                          val isRightSide = down.position.x > size.width * (1f - areaFraction)
+                          if (!isLeftSide && !isRightSide) return@awaitEachGesture
+                          var releasedAsTap = false
+                          while (true) {
+                            val event = awaitPointerEvent()
+                            val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (event.changes.count { it.pressed } > 1) break
+                            if ((pointer.position - down.position).getDistance() >
+                              viewConfiguration.touchSlop
+                            ) {
+                              break
+                            }
+                            if (!pointer.pressed) {
+                              releasedAsTap =
+                                pointer.uptimeMillis - down.uptimeMillis <
+                                  viewConfiguration.longPressTimeoutMillis
+                              break
+                            }
+                          }
+                          if (releasedAsTap) {
+                            if (tapSeekStart == null) {
+                              tapSeekStart = viewModel.precisePosition.value.coerceAtLeast(0f)
+                            }
+                            haptic.confirm()
+                            if (isLeftSide) viewModel.leftSeek() else viewModel.rightSeek()
+                          }
+                        }
+                      }.pointerInput(audioPreferences, showImmersiveArtwork, showVisualizer) {
+                        if (showImmersiveArtwork || showVisualizer) return@pointerInput
+                        // Pinch in for the whole artwork, out for the square crop. Seen in the
+                        // Initial pass, so once two fingers are down their moves are consumed
+                        // before the slide and tap detectors above can change the song or seek.
+                        awaitEachGesture {
+                          awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                          var startSpan = 0f
+                          var switched = false
+                          while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) break
+                            if (startSpan == 0f && pressed.size < 2) continue
+                            event.changes.forEach { it.consume() }
+                            if (switched || pressed.size < 2) continue
+                            val span = (pressed[0].position - pressed[1].position).getDistance()
+                            if (startSpan == 0f) {
+                              startSpan = span.coerceAtLeast(1f)
+                              continue
+                            }
+                            val zoom = span / startSpan
+                            val full =
+                              when {
+                                zoom < PINCH_FULL_ARTWORK_ZOOM -> true
+                                zoom > 1f / PINCH_FULL_ARTWORK_ZOOM -> false
+                                else -> continue
+                              }
+                            switched = true
+                            if (audioPreferences.fullArtwork.get() != full) {
+                              audioPreferences.fullArtwork.set(full)
+                              haptic.confirm()
+                            }
+                          }
+                        }
                       },
                   contentAlignment = Alignment.Center,
                 ) {
-                  // 1. Previous Cover Art Card (Visible when dragging right -> swipeDirection > 0)
-                  if (!showImmersiveArtwork && swipeDirection > 0) {
-                    Surface(
+                  val reducedMotion = AppMotion.playerReducedMotion()
+                  // 1. Previous Cover Art Card (Visible when dragging right -> currentSwipeOffset() > 0f)
+                  if (!showImmersiveArtwork && prevItem != null) {
+                    val prevOffset = { -stride + currentSwipeOffset() }
+                    Box(
                       modifier =
                         Modifier
-                          .then(coverSize)
-                          .offset { IntOffset((-stride + animatableOffsetX.value).roundToInt(), 0) }
-                          .clip(coverShape),
-                      shape = coverShape,
-                      color = Color.Transparent,
+                          .then(coverSize(prevCoverBitmap))
+                          .artworkParallaxFrame(
+                            prevOffset,
+                            stride,
+                            reducedMotion,
+                            scaleDown = true,
+                            visible = { currentSwipeOffset() > 0f },
+                          ).clip(coverShape),
                     ) {
                       CoverArtCardImage(
                         bitmap = prevCoverBitmap,
                         artworkUrl =
-                          prevItem?.artworkUri?.takeIf {
+                          prevItem.artworkUri?.takeIf {
                             it.isNotBlank() && !isLocalArtworkSource(prevItem.originalUri)
                           },
-                        contentScale = if (isAudiobook) ContentScale.Fit else ContentScale.Crop,
-                        modifier = coverTopShade,
+                        contentScale = coverScale,
+                        modifier =
+                          coverTopShade.artworkParallaxContent(prevOffset, stride, reducedMotion),
                       )
                     }
                   }
 
-                  // 2. Next Cover Art Card (Visible when dragging left -> swipeDirection < 0)
-                  if (!showImmersiveArtwork && swipeDirection < 0) {
-                    Surface(
+                  // 2. Next Cover Art Card (Visible when dragging left -> currentSwipeOffset() < 0f)
+                  if (!showImmersiveArtwork && nextItem != null) {
+                    val nextOffset = { stride + currentSwipeOffset() }
+                    Box(
                       modifier =
                         Modifier
-                          .then(coverSize)
-                          .offset { IntOffset((stride + animatableOffsetX.value).roundToInt(), 0) }
-                          .clip(coverShape),
-                      shape = coverShape,
-                      color = Color.Transparent,
+                          .then(coverSize(nextCoverBitmap))
+                          .artworkParallaxFrame(
+                            nextOffset,
+                            stride,
+                            reducedMotion,
+                            scaleDown = true,
+                            visible = { currentSwipeOffset() < 0f },
+                          ).clip(coverShape),
                     ) {
                       CoverArtCardImage(
                         bitmap = nextCoverBitmap,
                         artworkUrl =
-                          nextItem?.artworkUri?.takeIf {
+                          nextItem.artworkUri?.takeIf {
                             it.isNotBlank() && !isLocalArtworkSource(nextItem.originalUri)
                           },
-                        contentScale = if (isAudiobook) ContentScale.Fit else ContentScale.Crop,
-                        modifier = coverTopShade,
+                        contentScale = coverScale,
+                        modifier =
+                          coverTopShade.artworkParallaxContent(nextOffset, stride, reducedMotion),
                       )
                     }
                   }
 
                   // 3. Current Cover Art Card
-                  Surface(
+                  val currentOffset = currentSwipeOffset
+                  val artworkMorphModifier =
+                    if (inAppSheet != null) {
+                      Modifier
+                        .onGloballyPositioned { coords ->
+                          if (inAppSheet.expansion >= 0.99f) {
+                            inAppSheet.fullArtworkBounds = coords.boundsInRoot()
+                          }
+                        }.graphicsLayer {
+                          val fraction = inAppSheet.expansion
+                          val fullArt = inAppSheet.fullArtworkBounds
+                          val miniArt = inAppSheet.miniArtworkBounds
+                          if (fraction < 1f && !fullArt.isEmpty && !miniArt.isEmpty && fullArt.width > 0f) {
+                            val targetScale = (miniArt.width / fullArt.width).coerceIn(0.08f, 1f)
+                            val s = androidx.compose.ui.util.lerp(targetScale, 1f, fraction)
+                            scaleX = s
+                            scaleY = s
+                            translationX =
+                              androidx.compose.ui.util.lerp(
+                                miniArt.center.x - fullArt.center.x,
+                                0f,
+                                fraction,
+                              ) * (1f - fraction)
+                            translationY =
+                              androidx.compose.ui.util.lerp(
+                                miniArt.center.y - fullArt.center.y,
+                                0f,
+                                fraction,
+                              ) * (1f - fraction) * 0.25f
+                          }
+                        }
+                    } else {
+                      Modifier
+                    }
+                  Box(
                     modifier =
                       Modifier
-                        .then(coverSize)
-                        .offset { IntOffset(animatableOffsetX.value.roundToInt(), 0) }
+                        .then(coverSize(activeCoverOverride ?: albumArtBitmap))
+                        .then(artworkMorphModifier)
+                        .artworkParallaxFrame(currentOffset, stride, reducedMotion, scaleDown = true)
                         .clip(coverShape),
-                    shape = coverShape,
-                    color = Color.Transparent,
                   ) {
                     Box(Modifier.fillMaxSize()) {
                       if (!showImmersiveArtwork) {
                         CoverArtCardImage(
                           bitmap = activeCoverOverride ?: albumArtBitmap,
                           artworkUrl = currentArtworkUri?.takeUnless { isLocalArtworkSource(currentMediaSource) },
-                          contentScale = if (isAudiobook) ContentScale.Fit else ContentScale.Crop,
+                          contentScale = coverScale,
                           motionArtwork =
                             currentAudioPresentation?.motionArtwork?.takeIf {
                               activeCoverOverride == null
@@ -2172,9 +2605,10 @@ fun AudioPlayerControls(
                           isPlaying = isPlaying,
                           remoteMotionQuery =
                             motionQuery?.takeIf {
-                              activeCoverOverride == null && !showVisualizer && !showInPlaceLyrics
+                              activeCoverOverride == null && !showVisualizer && (!showInPlaceLyrics || isPhoneLandscape)
                             },
-                          modifier = coverTopShade,
+                          modifier =
+                            coverTopShade.artworkParallaxContent(currentOffset, stride, reducedMotion),
                         )
                       }
 
@@ -2271,6 +2705,8 @@ fun AudioPlayerControls(
           val trackText =
             if (isAudiobook && bookChapterIndex >= 0) {
               "${stringResource(R.string.audiobook_chapter_number, bookChapterIndex + 1)} / ${chapters.size}"
+            } else if (songChapterIndex >= 0) {
+              "${songChapterIndex + 1} / ${songChapters.size} · ${songChapters[songChapterIndex].name}"
             } else if (playlistInfo != null) {
               "Track $playlistInfo"
             } else {
@@ -2311,7 +2747,7 @@ fun AudioPlayerControls(
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
               )
 
-              // 4. Playback Speed (left of A-B Loop)
+              // 4. Playback Speed (left of A-B Loop) — clean icon+text, no glass pill
               Surface(
                 shape = CircleShape,
                 color = Color.Transparent,
@@ -2366,41 +2802,68 @@ fun AudioPlayerControls(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                   ) {
+                    val loopAColor =
+                      when {
+                        liquidGlassEnabled -> liquidGlassTint(selected = abLoopA != null)
+                        abLoopA != null -> MaterialTheme.colorScheme.primaryContainer
+                        else -> MaterialTheme.colorScheme.surfaceVariant
+                      }
                     Surface(
                       shape = CircleShape,
-                      color =
-                        if (abLoopA !=
-                          null
-                        ) {
-                          MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                          MaterialTheme.colorScheme.surfaceVariant
-                        },
-                      modifier = Modifier.height(30.dp).clip(CircleShape).clickable(onClick = { viewModel.setLoopA() }),
+                      color = if (liquidGlassEnabled) Color.Transparent else loopAColor,
+                      modifier =
+                        Modifier
+                          .height(30.dp)
+                          .then(
+                            if (liquidGlassEnabled) {
+                              Modifier.audioLiquidGlassSurface(
+                                shape = CircleShape,
+                                tintColor = loopAColor,
+                                shadowElevation = 4.dp,
+                              )
+                            } else {
+                              Modifier
+                            },
+                          ).clip(CircleShape)
+                          .clickable(onClick = { viewModel.setLoopA() }),
                     ) {
                       Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
                         Text(
                           text = if (abLoopA != null) formatSec(abLoopA.toLong()) else "A",
                           style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                           color =
-                            if (abLoopA !=
-                              null
-                            ) {
-                              MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                              MaterialTheme.colorScheme.onSurfaceVariant
+                            when {
+                              liquidGlassEnabled && abLoopA != null -> MaterialTheme.colorScheme.onSurface
+                              liquidGlassEnabled -> MaterialTheme.colorScheme.onSurfaceVariant
+                              abLoopA != null -> MaterialTheme.colorScheme.onPrimaryContainer
+                              else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
                         )
                       }
                     }
+                    val loopClearColor =
+                      if (liquidGlassEnabled) liquidGlassTint() else MaterialTheme.colorScheme.surfaceVariant
                     Surface(
                       shape = CircleShape,
-                      color = MaterialTheme.colorScheme.surfaceVariant,
+                      color = if (liquidGlassEnabled) Color.Transparent else loopClearColor,
                       modifier =
-                        Modifier.size(30.dp).clip(CircleShape).clickable(onClick = {
-                          viewModel.clearABLoop()
-                          viewModel.toggleABLoopExpanded()
-                        }),
+                        Modifier
+                          .size(30.dp)
+                          .then(
+                            if (liquidGlassEnabled) {
+                              Modifier.audioLiquidGlassSurface(
+                                shape = CircleShape,
+                                tintColor = loopClearColor,
+                                shadowElevation = 4.dp,
+                              )
+                            } else {
+                              Modifier
+                            },
+                          ).clip(CircleShape)
+                          .clickable(onClick = {
+                            viewModel.clearABLoop()
+                            viewModel.toggleABLoopExpanded()
+                          }),
                     ) {
                       Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -2411,49 +2874,81 @@ fun AudioPlayerControls(
                         )
                       }
                     }
+                    val loopBColor =
+                      when {
+                        liquidGlassEnabled -> liquidGlassTint(selected = abLoopB != null)
+                        abLoopB != null -> MaterialTheme.colorScheme.primaryContainer
+                        else -> MaterialTheme.colorScheme.surfaceVariant
+                      }
                     Surface(
                       shape = CircleShape,
-                      color =
-                        if (abLoopB !=
-                          null
-                        ) {
-                          MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                          MaterialTheme.colorScheme.surfaceVariant
-                        },
-                      modifier = Modifier.height(30.dp).clip(CircleShape).clickable(onClick = { viewModel.setLoopB() }),
+                      color = if (liquidGlassEnabled) Color.Transparent else loopBColor,
+                      modifier =
+                        Modifier
+                          .height(30.dp)
+                          .then(
+                            if (liquidGlassEnabled) {
+                              Modifier.audioLiquidGlassSurface(
+                                shape = CircleShape,
+                                tintColor = loopBColor,
+                                shadowElevation = 4.dp,
+                              )
+                            } else {
+                              Modifier
+                            },
+                          ).clip(CircleShape)
+                          .clickable(onClick = { viewModel.setLoopB() }),
                     ) {
                       Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
                         Text(
                           text = if (abLoopB != null) formatSec(abLoopB.toLong()) else "B",
                           style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                           color =
-                            if (abLoopB !=
-                              null
-                            ) {
-                              MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                              MaterialTheme.colorScheme.onSurfaceVariant
+                            when {
+                              liquidGlassEnabled && abLoopB != null -> MaterialTheme.colorScheme.onSurface
+                              liquidGlassEnabled -> MaterialTheme.colorScheme.onSurfaceVariant
+                              abLoopB != null -> MaterialTheme.colorScheme.onPrimaryContainer
+                              else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
                         )
                       }
                     }
                   }
                 } else {
+                  val hasAnyLoop = abLoopA != null || abLoopB != null
+                  val useCollapsedGlassPill = liquidGlassEnabled && hasAnyLoop
+                  val abPillColor =
+                    when {
+                      useCollapsedGlassPill -> liquidGlassTint(selected = true)
+                      liquidGlassEnabled -> Color.Transparent
+                      hasAnyLoop -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f)
+                      else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.34f)
+                    }
                   Surface(
                     shape = CircleShape,
-                    color = Color.Transparent,
-                    modifier = Modifier.clip(CircleShape).clickable(onClick = viewModel::toggleABLoopExpanded),
+                    color = if (liquidGlassEnabled) Color.Transparent else abPillColor,
+                    modifier =
+                      Modifier
+                        .then(
+                          if (useCollapsedGlassPill) {
+                            Modifier.audioLiquidGlassSurface(
+                              shape = CircleShape,
+                              tintColor = abPillColor,
+                              shadowElevation = 4.dp,
+                            )
+                          } else {
+                            Modifier
+                          },
+                        ).clip(CircleShape)
+                        .clickable(onClick = viewModel::toggleABLoopExpanded),
                   ) {
                     AbLoopIcon(
                       modifier = Modifier.size(30.dp),
                       tint =
-                        if (abLoopA != null ||
-                          abLoopB != null
-                        ) {
-                          MaterialTheme.colorScheme.primary
-                        } else {
-                          MaterialTheme.colorScheme.onSurfaceVariant
+                        when {
+                          liquidGlassEnabled && hasAnyLoop -> MaterialTheme.colorScheme.primary
+                          hasAnyLoop -> MaterialTheme.colorScheme.primary
+                          else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
                       isASet = abLoopA != null,
                       isBSet = abLoopB != null,
@@ -2505,7 +3000,7 @@ fun AudioPlayerControls(
                         R.string.notification_add_to_favorites
                       },
                     ),
-                  tint = if (isCurrentTrackFavorite) Color.White else MaterialTheme.colorScheme.onSurface,
+                  tint = if (isCurrentTrackFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                   modifier = Modifier.size(28.dp),
                   reduceMotion = AppMotion.playerReducedMotion(),
                 )
@@ -2548,7 +3043,6 @@ fun AudioPlayerControls(
         val translationDisplayMode by audioPreferences.lyricsTranslationDisplayMode.collectAsState()
         val activeLyrics = lyricsState.lyrics
         val syncedLines = activeLyrics?.synced
-        val activeIndex = lyricsState.activeLineIndex
         val precisePosition = viewModel.precisePosition.collectAsStateWithLifecycle()
         val paused by PlaybackSession.propBoolean["pause"].collectAsState()
         val playbackSpeed by PlaybackSession.propFloat["speed"].collectAsState()
@@ -2559,7 +3053,18 @@ fun AudioPlayerControls(
             rawPositionMs = { (precisePosition.value * 1000).toLong() + syncOffsetMs },
             isPlaying = paused == false,
             speed = playbackSpeed ?: 1f,
+            syncOffsetMs = syncOffsetMs,
           )
+        val activeIndex by remember(syncedLines, smoothPositionMs) {
+          derivedStateOf {
+            if (syncedLines.isNullOrEmpty()) {
+              lyricsState.activeLineIndex
+            } else {
+              app.gyrolet.mpvrx.utils.media.LyricsUtils
+                .getActiveLineIndex(syncedLines, smoothPositionMs.value, 0)
+            }
+          }
+        }
 
         val currentLine = syncedLines?.getOrNull(activeIndex)
         val hasSyncedLyrics = !syncedLines.isNullOrEmpty()
@@ -2578,15 +3083,26 @@ fun AudioPlayerControls(
           modifier =
             Modifier
               .fillMaxWidth()
+              .height(with(LocalDensity.current) { 36.sp.toDp() })
               .clip(RoundedCornerShape(8.dp))
               .clickable {
-                if (useDualPane) {
+                val volumeSliderView = @Composable { sliderModifier: Modifier ->
+        AudioVolumeSlider(
+          volumePercent = currentVolumePercent,
+          onVolumePercentChange = { percent ->
+            viewModel.changeVolumePercentTo(percent, showUi = false)
+          },
+          modifier = sliderModifier,
+        )
+      }
+
+      if (useDualPane) {
                   tabletDualPaneTab = 1
                 } else {
                   showInPlaceLyrics = true
                 }
                 resetInactivityTimer()
-              }.padding(horizontal = 4.dp, vertical = 4.dp),
+              }.padding(horizontal = 4.dp),
         ) {
           Box(
             modifier = Modifier.weight(1f, fill = false),
@@ -2696,7 +3212,13 @@ fun AudioPlayerControls(
                   contentAlignment = Alignment.CenterStart,
                   modifier = Modifier.fillMaxWidth(),
                 ) { (line, nextLineTime, text) ->
-                  val words = if (line != null && text == line.line.trim()) line.words else null
+                  val estimatedWordAnimation by audioPreferences.lyricsEstimatedWordAnimation.collectAsState()
+                  val words =
+                    if (line != null && text == line.line.trim()) {
+                      line.words?.takeIf { list -> list.any { !it.estimated } || estimatedWordAnimation }
+                    } else {
+                      null
+                    }
                   val scrollState = rememberScrollState()
                   val lyricLayout = remember(line, text) { mutableStateOf<TextLayoutResult?>(null) }
                   val isRtl = text.hasRtlDirection()
@@ -2895,9 +3417,9 @@ fun AudioPlayerControls(
           SeekbarWithTimers(
             isLive = isLiveMedia,
             position = timelinePosition,
-            committedPosition = timelinePosition,
             duration = timelineDuration.coerceAtLeast(1f),
             remaining = effectiveRemaining,
+            speed = playbackSpeed ?: 1f,
             onValueChange = { value -> if (!isAudiobook) viewModel.scrubTo(value) },
             onValueChangeFinished = viewModel::seekAudioTo,
             timersInverted = Pair(false, invertDuration),
@@ -2918,67 +3440,52 @@ fun AudioPlayerControls(
             centerContent = {
               Box(Modifier.height(28.dp).widthIn(max = 200.dp), contentAlignment = Alignment.Center) {
                 audioFormatInfo?.let { format ->
-                  val pillBg = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
-                  val pillFg = MaterialTheme.colorScheme.onSecondaryContainer
-                  val codecBadge = format.codecBadge
+                  val chipShape = RoundedCornerShape(8.dp)
+                  val pillBg =
+                    if (liquidGlassEnabled) {
+                      MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                    } else {
+                      MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
+                    }
+                  val pillFg =
+                    if (liquidGlassEnabled) {
+                      MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                      MaterialTheme.colorScheme.onSecondaryContainer
+                    }
                   Surface(
-                    shape = RoundedCornerShape(8.dp),
+                    shape = chipShape,
                     color = pillBg,
                     modifier =
-                      Modifier.combinedClickable(
-                        onClick = { onOpenSheet(Sheets.AudioProperties) },
-                        onClickLabel = stringResource(R.string.audio_information_title),
-                        onLongClick = { showAudioFormatDetails = !showAudioFormatDetails },
-                        onLongClickLabel = stringResource(R.string.audio_info_toggle_chip_details),
+                      Modifier
+                        .clip(chipShape)
+                        .combinedClickable(
+                        // Tap flips the chip between the plain codec text and the full details;
+                        // the audio information panel is the long press.
+                        onClick = { showAudioFormatDetails = !showAudioFormatDetails },
+                        onClickLabel = stringResource(R.string.audio_info_toggle_chip_details),
+                        onLongClick = { onOpenSheet(Sheets.AudioProperties) },
+                        onLongClickLabel = stringResource(R.string.audio_information_title),
                       ),
                   ) {
-                    if (!showAudioFormatDetails && codecBadge.asset != null) {
-                      Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                      ) {
-                        FormatBadge(
-                          badge = codecBadge,
-                          logoHeight = 14.dp,
-                          foreground = pillFg,
-                          darkBackground = MaterialTheme.colorScheme.secondaryContainer.luminance() < 0.45f,
-                        )
-                        if (format.quality != AudioQuality.Unknown) {
-                          Text(
-                            text = "· $qualityLabel",
-                            style =
-                              MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 10.sp,
-                                letterSpacing = 0.8.sp,
-                              ),
-                            color = pillFg,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                          )
-                        }
-                      }
-                    } else {
-                      Text(
-                        text =
-                          when {
-                            showAudioFormatDetails -> format.details(qualityLabel)
-                            format.quality == AudioQuality.Unknown -> format.codecLabel
-                            else -> "${format.codecLabel} · $qualityLabel"
-                          },
-                        style =
-                          MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 10.sp,
-                            letterSpacing = 0.8.sp,
-                          ),
-                        color = pillFg,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                      )
-                    }
+                    Text(
+                      text =
+                        when {
+                          showAudioFormatDetails -> format.details(qualityLabel)
+                          format.quality == AudioQuality.Unknown -> format.codecLabel
+                          else -> "${format.codecLabel} · $qualityLabel"
+                        },
+                      style =
+                        MaterialTheme.typography.labelSmall.copy(
+                          fontWeight = FontWeight.Bold,
+                          fontSize = 10.sp,
+                          letterSpacing = 0.8.sp,
+                        ),
+                      color = pillFg,
+                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
                   }
                 }
               }
@@ -2994,12 +3501,13 @@ fun AudioPlayerControls(
         // The first track has no previous and the last no next, unless Repeat All wraps the queue
         // (in shuffle, first and last follow the shuffle order). Matches the artwork swipe and the
         // video player, which already stop at the ends.
-        val prevEnabled = if (isAudiobook) bookChapterIndex >= 0 else playlistModeEnabled && prevItem != null
+        val prevEnabled =
+          if (isAudiobook) bookChapterIndex >= 0 else songChapterIndex >= 0 || playlistModeEnabled && prevItem != null
         val nextEnabled =
           if (isAudiobook) {
             bookChapterIndex >= 0 && bookChapterIndex < chapters.lastIndex
           } else {
-            playlistModeEnabled && nextItem != null
+            songChapterIndex in 0 until songChapters.lastIndex || playlistModeEnabled && nextItem != null
           }
         val sideSize =
           when {
@@ -3016,10 +3524,65 @@ fun AudioPlayerControls(
             isPortrait || useDualPane -> 72.dp
             else -> 60.dp
           }
-        val sideIconSize = if (isCompactLandscape || isAudiobook) 24.dp else 28.dp
-        val controlSpacing = if (isCompactLandscape || isAudiobook) 10.dp else 18.dp
+        val sideIconSize = if (isCompactLandscape || isAudiobook) 24.dp else 30.dp
+        val controlSpacing = if (isCompactLandscape || isAudiobook) 10.dp else 12.dp
         val controlPadding = if (isPortrait || useDualPane) 8.dp else 0.dp
         val halfWidth = !isPortrait && !isAudiobook
+        val sideHeight = if (isAudiobook) sideSize else playHeight
+        val sideWeight = if (isCompactLandscape || isShortLandscape) 56f else 68f
+        val playWeight = if (isCompactLandscape || isShortLandscape) 80f else 104f
+        val reducedMotion = AppMotion.playerReducedMotion()
+        val prevInteractionSource = remember { MutableInteractionSource() }
+        val playInteractionSource = remember { MutableInteractionSource() }
+        val nextInteractionSource = remember { MutableInteractionSource() }
+        val prevPressed by prevInteractionSource.collectIsPressedAsState()
+        val playPressed by playInteractionSource.collectIsPressedAsState()
+        val nextPressed by nextInteractionSource.collectIsPressedAsState()
+        val squishRatio = 0.15f
+        val targetPrevWeight =
+          when {
+            isAudiobook -> 1f
+            prevPressed && prevEnabled -> sideWeight * (1f + squishRatio)
+            playPressed -> sideWeight - (playWeight * squishRatio * 0.5f)
+            else -> sideWeight
+          }
+        val targetPlayWeight =
+          when {
+            isAudiobook -> 1f
+            playPressed -> playWeight * (1f + squishRatio)
+            prevPressed && prevEnabled -> playWeight - (sideWeight * squishRatio)
+            nextPressed && nextEnabled -> playWeight - (sideWeight * squishRatio)
+            else -> playWeight
+          }
+        val targetNextWeight =
+          when {
+            isAudiobook -> 1f
+            nextPressed && nextEnabled -> sideWeight * (1f + squishRatio)
+            playPressed -> sideWeight - (playWeight * squishRatio * 0.5f)
+            else -> sideWeight
+          }
+        val squishSpec: androidx.compose.animation.core.AnimationSpec<Float> =
+          if (reducedMotion) {
+            androidx.compose.animation.core
+              .snap()
+          } else {
+            spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+          }
+        val animatedPrevWeight by animateFloatAsState(
+          targetValue = targetPrevWeight,
+          animationSpec = squishSpec,
+          label = "prevSquishWeight",
+        )
+        val animatedPlayWeight by animateFloatAsState(
+          targetValue = targetPlayWeight,
+          animationSpec = squishSpec,
+          label = "playSquishWeight",
+        )
+        val animatedNextWeight by animateFloatAsState(
+          targetValue = targetNextWeight,
+          animationSpec = squishSpec,
+          label = "nextSquishWeight",
+        )
         Row(
           modifier =
             Modifier
@@ -3037,17 +3600,21 @@ fun AudioPlayerControls(
         ) {
           ExpressiveTransportSideButton(
             onClick = {
-              if (isAudiobook) viewModel.stepPlaybackChapter(-1) else viewModel.playPrevious()
+              viewModel.handleMediaPrevious(isAudiobook)
               actionHaptics.confirm()
             },
             enabled = prevEnabled,
-            size = sideSize,
+            size = sideHeight,
+            width = if (isAudiobook) sideSize else null,
+            interactionSource = prevInteractionSource,
+            pressedScale = if (isAudiobook) 0.90f else 0.98f,
+            modifier = if (isAudiobook) Modifier else Modifier.weight(animatedPrevWeight.coerceAtLeast(1f)),
           ) {
             Icon(
               imageVector = Icons.RoundedFilled.SkipPrevious,
               contentDescription = if (isAudiobook) stringResource(R.string.audiobook_previous_chapter) else null,
               tint =
-                MaterialTheme.colorScheme.onSecondaryContainer.copy(
+                (if (liquidGlassEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSecondaryContainer).copy(
                   alpha = if (prevEnabled) 1f else 0.38f,
                 ),
               modifier = Modifier.size(sideIconSize),
@@ -3063,11 +3630,16 @@ fun AudioPlayerControls(
             isPlaying = isPlaying,
             height = playHeight,
             compact = isCompactLandscape || isShortLandscape,
+            interactionSource = playInteractionSource,
+            pressedScale = if (isAudiobook) 0.94f else 0.98f,
             onClick = {
-              viewModel.pauseUnpause()
+              viewModel.handleMediaPlayPause()
               actionHaptics.confirm()
             },
-            modifier = Modifier.weight(1f).tvInitialFocus(tvPlayFocusRequester),
+            modifier =
+              Modifier
+                .weight(if (isAudiobook) 1f else animatedPlayWeight.coerceAtLeast(1f))
+                .tvInitialFocus(tvPlayFocusRequester),
           ) {
             AnimatedIcon(
               imageVector = if (isPlaying) Icons.RoundedFilled.Pause else Icons.RoundedFilled.PlayArrow,
@@ -3085,17 +3657,21 @@ fun AudioPlayerControls(
           }
           ExpressiveTransportSideButton(
             onClick = {
-              if (isAudiobook) viewModel.stepPlaybackChapter(1) else viewModel.playNext()
+              viewModel.handleMediaNext(isAudiobook)
               actionHaptics.confirm()
             },
             enabled = nextEnabled,
-            size = sideSize,
+            size = sideHeight,
+            width = if (isAudiobook) sideSize else null,
+            interactionSource = nextInteractionSource,
+            pressedScale = if (isAudiobook) 0.90f else 0.98f,
+            modifier = if (isAudiobook) Modifier else Modifier.weight(animatedNextWeight.coerceAtLeast(1f)),
           ) {
             Icon(
               imageVector = Icons.RoundedFilled.SkipNext,
               contentDescription = if (isAudiobook) stringResource(R.string.audiobook_next_chapter) else null,
               tint =
-                MaterialTheme.colorScheme.onSecondaryContainer.copy(
+                (if (liquidGlassEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSecondaryContainer).copy(
                   alpha = if (nextEnabled) 1f else 0.38f,
                 ),
               modifier = Modifier.size(sideIconSize),
@@ -3108,6 +3684,8 @@ fun AudioPlayerControls(
         val timer by app.gyrolet.mpvrx.ui.player.AudiobookPlayback.timer
           .collectAsStateWithLifecycle()
         val equalizerEnabled by audioPreferences.equalizerEnabled.collectAsState()
+        val musicSleepTimerRemaining by PlaybackSession.sleepTimerRemaining.collectAsStateWithLifecycle()
+        val sleepTimerActive = musicSleepTimerRemaining > 0 || (isAudiobook && timer != null)
         val showPlaylistButton = !useDualPane
         val isQueueActive = showPlaylistButton && sheetShown == Sheets.Playlist
         val barHeight =
@@ -3150,6 +3728,7 @@ fun AudioPlayerControls(
                 tint =
                   when {
                     audioFiltersConfigOwned -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                    liquidGlassEnabled -> MaterialTheme.colorScheme.onSurface
                     equalizerEnabled -> MaterialTheme.colorScheme.onPrimaryContainer
                     else -> MaterialTheme.colorScheme.onSecondaryContainer
                   },
@@ -3240,22 +3819,40 @@ fun AudioPlayerControls(
                   )
                 }
               }
+              val isLyricsFlipBack = showInPlaceLyrics && !useDualPane
               ExpressiveConnectedBarButton(
                 index = 2,
                 itemCount = centerCount,
                 height = barHeight,
-                selected = showVisualizer,
+                selected = showVisualizer && !isLyricsFlipBack,
                 onClick = {
-                  if (viewModel.toggleAudioVisualizer()) actionHaptics.selection(!showVisualizer)
+                  if (isLyricsFlipBack) {
+                    showInPlaceLyrics = false
+                    actionHaptics.selection(true)
+                  } else if (viewModel.toggleAudioVisualizer()) {
+                    actionHaptics.selection(!showVisualizer)
+                  }
                 },
                 onLongClick = { onOpenSheet(Sheets.VisualizerStyle) },
                 onLongClickLabel = stringResource(R.string.pref_audio_visualizer_style_title),
               ) { tint ->
                 AnimatedIcon(
-                  imageVector = if (showVisualizer) Icons.RoundedFilled.AutoAwesome else Icons.RoundedFilled.Audiotrack,
+                  imageVector =
+                    when {
+                      isLyricsFlipBack && showVisualizer -> Icons.RoundedFilled.Flip
+                      isLyricsFlipBack -> Icons.RoundedFilled.Image
+                      showVisualizer -> Icons.RoundedFilled.AutoAwesome
+                      else -> Icons.RoundedFilled.Audiotrack
+                    },
                   contentDescription =
                     stringResource(
-                      if (showVisualizer) R.string.audio_footer_show_artwork else R.string.audio_footer_show_visualizer,
+                      if (isLyricsFlipBack) {
+                        if (showVisualizer) R.string.audio_footer_show_visualizer else R.string.audio_footer_show_artwork
+                      } else if (showVisualizer) {
+                        R.string.audio_footer_show_artwork
+                      } else {
+                        R.string.audio_footer_show_visualizer
+                      },
                     ),
                   tint = tint,
                   modifier = Modifier.size(iconSize),
@@ -3285,7 +3882,9 @@ fun AudioPlayerControls(
               ExpressiveTransportSideButton(
                 size = barHeight,
                 modifier = Modifier.width(endWidth),
-                active = isQueueActive,
+                // Same active fill/corner as the equalizer button: queue open, or a sleep
+                // timer running, so the timer state stays visible from the main screen.
+                active = isQueueActive || sleepTimerActive,
                 onClick = {
                   onOpenSheet(Sheets.Playlist)
                   actionHaptics.confirm()
@@ -3298,10 +3897,10 @@ fun AudioPlayerControls(
                       if (isAudiobook) R.string.audiobook_chapters else R.string.player_up_next_title,
                     ),
                   tint =
-                    if (isQueueActive) {
-                      MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                      MaterialTheme.colorScheme.onSecondaryContainer
+                    when {
+                      liquidGlassEnabled -> MaterialTheme.colorScheme.onSurface
+                      isQueueActive || sleepTimerActive -> MaterialTheme.colorScheme.onPrimaryContainer
+                      else -> MaterialTheme.colorScheme.onSecondaryContainer
                     },
                   modifier = Modifier.size(endIconSize),
                 )
@@ -3309,6 +3908,16 @@ fun AudioPlayerControls(
             }
           }
         }
+      }
+
+      val volumeSliderView = @Composable { sliderModifier: Modifier ->
+        AudioVolumeSlider(
+          volumePercent = currentVolumePercent,
+          onVolumePercentChange = { percent ->
+            viewModel.changeVolumePercentTo(percent, showUi = false)
+          },
+          modifier = sliderModifier,
+        )
       }
 
       if (useDualPane) {
@@ -3376,7 +3985,13 @@ fun AudioPlayerControls(
               seekbarView()
               Spacer(modifier = Modifier.height(if (dualPanePortrait) 18.dp else 12.dp))
               playbackControlsRow()
-              Spacer(modifier = Modifier.height(if (dualPanePortrait) 18.dp else 14.dp))
+              if (showVolumeSlider) {
+                Spacer(modifier = Modifier.height(if (dualPanePortrait) 8.dp else 4.dp))
+                volumeSliderView(Modifier.fillMaxWidth())
+                Spacer(modifier = Modifier.height(if (dualPanePortrait) 10.dp else 6.dp))
+              } else {
+                Spacer(modifier = Modifier.height(if (dualPanePortrait) 18.dp else 14.dp))
+              }
               bottomActionRow()
             }
           }
@@ -3449,7 +4064,17 @@ fun AudioPlayerControls(
                   androidx.compose.animation.shrinkVertically(animationSpec = tween(300)),
             ) {
               Column(
-                modifier = Modifier.fillMaxWidth().then(headerContentPadding),
+                modifier =
+                  Modifier
+                    .fillMaxWidth()
+                    .then(headerContentPadding)
+                    .then(
+                      if (showInPlaceLyrics) {
+                        sheetCollapseModifier(!isSheetOpen && !isLyricsFullscreen)
+                      } else {
+                        Modifier
+                      },
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally,
               ) {
                 headerBar()
@@ -3470,7 +4095,16 @@ fun AudioPlayerControls(
                 androidx.compose.animation.shrinkVertically(animationSpec = tween(300)),
           ) {
             Column(
-              modifier = Modifier.padding(horizontal = controlsSidePadding),
+              modifier =
+                Modifier
+                  .padding(horizontal = controlsSidePadding)
+                  .then(
+                    if (showInPlaceLyrics) {
+                      sheetCollapseModifier(!isSheetOpen && !isLyricsFullscreen)
+                    } else {
+                      Modifier
+                    },
+                  ),
               horizontalAlignment = Alignment.CenterHorizontally,
             ) {
               Spacer(modifier = Modifier.height(4.dp))
@@ -3487,7 +4121,13 @@ fun AudioPlayerControls(
               seekbarView()
               Spacer(modifier = Modifier.height(22.dp))
               playbackControlsRow()
-              Spacer(modifier = Modifier.height(18.dp))
+              if (showVolumeSlider) {
+                Spacer(modifier = Modifier.height(8.dp))
+                volumeSliderView(Modifier.fillMaxWidth())
+                Spacer(modifier = Modifier.height(10.dp))
+              } else {
+                Spacer(modifier = Modifier.height(18.dp))
+              }
               bottomActionRow()
             }
           }
@@ -3516,25 +4156,77 @@ fun AudioPlayerControls(
             verticalArrangement = Arrangement.SpaceBetween,
             horizontalAlignment = Alignment.CenterHorizontally,
           ) {
+            val landscapeControlsContent: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
+              Box(Modifier.weight(1f, fill = false).fillMaxWidth()) { trackMetadataView() }
+              if (!isShortLandscape) {
+                Box(
+                  Modifier
+                    .weight(0.4f, fill = false)
+                    .fillMaxWidth()
+                    .height(with(LocalDensity.current) { 36.sp.toDp() }),
+                  contentAlignment = Alignment.CenterStart,
+                ) { currentLyricStripView() }
+              }
+              seekbarView()
+              playbackControlsRow()
+              if (showVolumeSlider && !isShortLandscape) {
+                volumeSliderView(Modifier.fillMaxWidth().height(36.dp))
+              }
+              bottomActionRow()
+            }
             // Rows keep their natural, content-independent heights and share the spare height evenly;
             // only the text rows may shrink when the window is too short.
             Box(Modifier.fillMaxWidth().height(audioHeaderSize), contentAlignment = Alignment.Center) { headerBar() }
-            Box(Modifier.weight(1f, fill = false).fillMaxWidth()) { trackMetadataView() }
-            if (!isShortLandscape) {
-              Box(
-                Modifier
-                  .weight(0.4f, fill = false)
-                  .fillMaxWidth()
-                  .height(with(LocalDensity.current) { 36.sp.toDp() }),
-                contentAlignment = Alignment.CenterStart,
-              ) { currentLyricStripView() }
+            if (isPhoneLandscape) {
+              val lyricsFadeDuration = if (AppMotion.playerReducedMotion()) 0 else 220
+              AnimatedContent(
+                targetState = showInPlaceLyrics,
+                transitionSpec = {
+                  fadeIn(animationSpec = tween(lyricsFadeDuration))
+                    .togetherWith(fadeOut(animationSpec = tween(lyricsFadeDuration)))
+                },
+                label = "phone_landscape_right_pane",
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+              ) { lyricsOpen ->
+                if (lyricsOpen) {
+                  Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                  ) {
+                    if (!isShortLandscape && !isLyricsFullscreen) {
+                      Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        contentAlignment = Alignment.CenterStart,
+                      ) {
+                        lyricsSourceLineView()
+                      }
+                    }
+                    app.gyrolet.mpvrx.ui.player.controls.components.LyricsView(
+                      viewModel = viewModel,
+                      modifier = Modifier.weight(1f).fillMaxWidth(),
+                      isLyricsFullscreen = isLyricsFullscreen,
+                      onTap = resetInactivityTimer,
+                      onOpenTranslateSheet = { onOpenSheet(Sheets.LyricsTranslate) },
+                      onToggleLyricsFullscreen = { isLyricsFullscreen = !isLyricsFullscreen },
+                    )
+                  }
+                } else {
+                  Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                  ) {
+                    landscapeControlsContent()
+                  }
+                }
+              }
+            } else {
+              landscapeControlsContent()
             }
-            seekbarView()
-            playbackControlsRow()
-            bottomActionRow()
           }
         }
       }
+    }
     }
   }
 
@@ -3879,8 +4571,19 @@ private fun UpNextPlaylistContent(
           modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
       }
+      val sleepTimerRemaining by PlaybackSession.sleepTimerRemaining.collectAsStateWithLifecycle()
       IconButton(onClick = onOpenSleepTimer) {
-        Icon(Icons.RoundedFilled.Timer, contentDescription = stringResource(R.string.timer_title))
+        Icon(
+          imageVector = Icons.RoundedFilled.MoonStars,
+          contentDescription = stringResource(R.string.timer_title),
+          tint =
+            if (sleepTimerRemaining > 0) {
+              MaterialTheme.colorScheme.primary
+            } else {
+              MaterialTheme.colorScheme.onSurface
+            },
+          modifier = Modifier.size(22.dp),
+        )
       }
     }
 
@@ -4197,31 +4900,59 @@ private fun ReactiveIconButton(
 }
 
 @Composable
+private fun Modifier.audioLiquidGlassSurface(
+  shape: Shape,
+  tintColor: Color,
+  shadowElevation: Dp = 8.dp,
+  glowStrength: Float = 1f,
+  shapeProvider: (() -> Shape)? = null,
+): Modifier =
+  controlLiquidGlassSurface(
+    shape = shape,
+    tintColor = tintColor,
+    shadowElevation = shadowElevation,
+    glowStrength = glowStrength,
+    shapeProvider = shapeProvider,
+  )
+
+@Composable
 private fun ExpressiveTransportSideButton(
   onClick: () -> Unit,
   size: Dp,
   modifier: Modifier = Modifier,
+  width: Dp? = size,
   enabled: Boolean = true,
   active: Boolean = false,
+  interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+  pressedScale: Float = 0.90f,
   content: @Composable () -> Unit,
 ) {
-  val interactionSource = remember { MutableInteractionSource() }
   val pressed by interactionSource.collectIsPressedAsState()
   val reducedMotion = AppMotion.playerReducedMotion()
-  val cornerSpec = if (reducedMotion) AppMotion.ReducedDp else AppMotion.Spatial.SnappyDp
+  val cornerSpec =
+    if (reducedMotion) {
+      AppMotion.ReducedDp
+    } else {
+      spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+    }
   val cornerRadius by animateDpAsState(
     targetValue = if (pressed || active) 16.dp else size / 2,
     animationSpec = cornerSpec,
     label = "transportSideCorner",
   )
+  val useGlass = liquidGlassActive() && LocalKyantPlayerBackdrop.current != null
   val containerColor by animateColorAsState(
     targetValue =
-      when {
-        // A disabled button dims as a whole, not just its icon.
-        !enabled -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.38f)
-        active -> MaterialTheme.colorScheme.primaryContainer
-        pressed -> MaterialTheme.colorScheme.secondaryContainer
-        else -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+      if (useGlass) {
+        liquidGlassTint(selected = active, pressed = pressed, enabled = enabled)
+      } else {
+        when {
+          // A disabled button dims as a whole, not just its icon.
+          !enabled -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.38f)
+          active -> MaterialTheme.colorScheme.primaryContainer
+          pressed -> MaterialTheme.colorScheme.secondaryContainer
+          else -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+        }
       },
     animationSpec =
       if (reducedMotion) {
@@ -4237,14 +4968,25 @@ private fun ExpressiveTransportSideButton(
   Surface(
     onClick = onClick,
     shape = shape,
-    color = containerColor,
+    color = if (useGlass) Color.Transparent else containerColor,
     enabled = enabled,
     interactionSource = interactionSource,
     modifier =
       modifier
-        .size(size)
+        .then(if (width != null) Modifier.size(width = width, height = size) else Modifier.height(size))
         .tvFocusHighlight(shape, enabled = enabled, focusedScale = 1.08f)
-        .appPressFeedback(interactionSource, enabled, pressedScale = 0.90f, reduceMotion = reducedMotion),
+        .appPressFeedback(interactionSource, enabled, pressedScale = pressedScale, reduceMotion = reducedMotion)
+        .then(
+          if (useGlass) {
+            Modifier.audioLiquidGlassSurface(
+              shape = shape,
+              tintColor = containerColor,
+              glowStrength = if (enabled) 1f else 0.45f,
+            )
+          } else {
+            Modifier
+          },
+        ),
   ) {
     Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
       content()
@@ -4259,35 +5001,60 @@ private fun ExpressivePlayPauseButton(
   compact: Boolean,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
+  interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+  pressedScale: Float = 0.94f,
   content: @Composable () -> Unit,
 ) {
-  val interactionSource = remember { MutableInteractionSource() }
   val pressed by interactionSource.collectIsPressedAsState()
   val reducedMotion = AppMotion.playerReducedMotion()
-  val cornerSpec = if (reducedMotion) AppMotion.ReducedDp else AppMotion.Spatial.SnappyDp
-  val cornerRadius by animateDpAsState(
-    targetValue =
-      when {
-        pressed -> 14.dp
-        isPlaying -> if (compact) 18.dp else 22.dp
-        else -> height / 2
-      },
-    animationSpec = cornerSpec,
-    label = "playPauseCorner",
-  )
+  val cornerSpec =
+    if (reducedMotion) {
+      AppMotion.ReducedDp
+    } else {
+      spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+    }
+  val cornerRadiusState =
+    animateDpAsState(
+      targetValue =
+        when {
+          pressed -> 14.dp
+          isPlaying -> if (compact) 18.dp else 22.dp
+          else -> height / 2
+        },
+      animationSpec = cornerSpec,
+      label = "playPauseCorner",
+    )
+  val cornerRadius = cornerRadiusState.value
   val shape = RoundedCornerShape(cornerRadius)
+  val shapeProvider = remember(cornerRadiusState) { { RoundedCornerShape(cornerRadiusState.value) } }
+  val useGlass = liquidGlassActive() && LocalKyantPlayerBackdrop.current != null
+  val useGlassRim = liquidGlassActive()
 
   Surface(
     onClick = onClick,
     shape = shape,
-    color = MaterialTheme.colorScheme.primary,
-    shadowElevation = 6.dp,
+    color = if (useGlass) Color.Transparent else MaterialTheme.colorScheme.primary,
+    shadowElevation = if (useGlass) 0.dp else 6.dp,
     interactionSource = interactionSource,
     modifier =
       modifier
         .height(height)
         .tvFocusHighlight(shape, enabled = true, focusedScale = 1.05f)
-        .appPressFeedback(interactionSource, enabled = true, pressedScale = 0.94f, reduceMotion = reducedMotion),
+        .appPressFeedback(interactionSource, enabled = true, pressedScale = pressedScale, reduceMotion = reducedMotion)
+        .then(
+          when {
+            useGlass ->
+              Modifier.audioLiquidGlassSurface(
+                shape = shape,
+                tintColor = liquidGlassTint(prominent = true, pressed = pressed),
+                shadowElevation = 12.dp,
+                glowStrength = 1.25f,
+                shapeProvider = shapeProvider,
+              )
+            useGlassRim -> Modifier.connectedGlassRim(shape = shape, joinedAtTop = false, strength = 0.75f)
+            else -> Modifier
+          },
+        ),
   ) {
     Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
       content()
@@ -4343,12 +5110,17 @@ private fun RowScope.ExpressiveConnectedBarButton(
     animationSpec = weightSpec,
     label = "connectedWeight",
   )
+  val useGlass = liquidGlassActive() && LocalKyantPlayerBackdrop.current != null
   val containerColor by animateColorAsState(
     targetValue =
-      if (selected) {
-        MaterialTheme.colorScheme.secondaryContainer
+      if (useGlass) {
+        liquidGlassTint(selected = selected, pressed = pressed, enabled = enabled)
       } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+        if (selected) {
+          MaterialTheme.colorScheme.secondaryContainer
+        } else {
+          MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+        }
       },
     animationSpec =
       if (reducedMotion) {
@@ -4363,6 +5135,7 @@ private fun RowScope.ExpressiveConnectedBarButton(
     targetValue =
       when {
         !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+        useGlass && selected -> MaterialTheme.colorScheme.onSurface
         selected -> MaterialTheme.colorScheme.onSecondaryContainer
         else -> MaterialTheme.colorScheme.onSurfaceVariant
       },
@@ -4390,8 +5163,18 @@ private fun RowScope.ExpressiveConnectedBarButton(
         .height(height)
         .tvFocusHighlight(shape, enabled = enabled, focusedScale = 1.06f)
         .appPressFeedback(interactionSource, enabled, pressedScale = 0.92f, reduceMotion = reducedMotion)
-        .clip(shape)
-        .background(containerColor)
+        .then(
+          if (useGlass) {
+            Modifier.audioLiquidGlassSurface(
+              shape = shape,
+              tintColor = containerColor,
+              glowStrength = if (enabled) 1f else 0.45f,
+            )
+          } else {
+            Modifier
+          },
+        ).clip(shape)
+        .then(if (useGlass) Modifier else Modifier.background(containerColor))
         .then(
           if (onLongClick != null) {
             Modifier.combinedClickable(
@@ -4469,5 +5252,182 @@ private class ArtworkSwipeHandoff {
     inFlight = false
     outgoingArtwork = null
     return true
+  }
+}
+
+/**
+ * Horizontal drag that starts only once the gesture is clearly horizontal. A drag that leans
+ * more vertical is left untouched for the sheet underneath (swipe down to minimise) instead of
+ * being claimed as a track change on a slight diagonal.
+ */
+private suspend fun PointerInputScope.detectAxisLockedHorizontalDragGestures(
+  onDragStart: (Offset) -> Unit = {},
+  onDragEnd: () -> Unit = {},
+  onDragCancel: () -> Unit = {},
+  onHorizontalDrag: (PointerInputChange, Float) -> Unit,
+) {
+  awaitEachGesture {
+    val down = awaitFirstDown(requireUnconsumed = true)
+    var totalX = 0f
+    var totalY = 0f
+    var locked = false
+    while (true) {
+      val event = awaitPointerEvent()
+      val change = event.changes.firstOrNull { it.id == down.id } ?: break
+      val dx = change.position.x - change.previousPosition.x
+      val dy = change.position.y - change.previousPosition.y
+      if (!locked) {
+        if (change.isConsumed) break
+        totalX += dx
+        totalY += dy
+        val slop = viewConfiguration.touchSlop
+        if (abs(totalY) > slop && abs(totalY) >= abs(totalX)) break
+        if (abs(totalX) > slop && abs(totalX) > abs(totalY)) {
+          locked = true
+          onDragStart(change.position)
+          change.consume()
+          // Report the movement past the slop, like detectHorizontalDragGestures does.
+          onHorizontalDrag(change, totalX - if (totalX > 0f) slop else -slop)
+        }
+      } else {
+        change.consume()
+        onHorizontalDrag(change, dx)
+      }
+      if (!change.pressed) break
+    }
+    if (locked) onDragEnd() else onDragCancel()
+  }
+}
+
+@Composable
+private fun AudioVolumeSlider(
+  volumePercent: Int,
+  onVolumePercentChange: (Int) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  var sliderPercent by remember { mutableFloatStateOf(volumePercent.toFloat()) }
+  var isInteracting by remember { mutableStateOf(false) }
+  val latestOnVolumePercentChange by rememberUpdatedState(onVolumePercentChange)
+  val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+  val reducedMotion = AppMotion.playerReducedMotion()
+
+  LaunchedEffect(volumePercent) {
+    if (!isInteracting) {
+      sliderPercent = volumePercent.toFloat()
+    }
+  }
+
+  val iconTint = MaterialTheme.colorScheme.onSurfaceVariant
+  val activeColor = MaterialTheme.colorScheme.primary
+  val inactiveColor = MaterialTheme.colorScheme.secondaryContainer
+  val handleWidth by animateDpAsState(
+    targetValue = if (isInteracting) 5.dp else 4.dp,
+    animationSpec = if (reducedMotion) tween(0) else spring(stiffness = Spring.StiffnessMediumLow),
+    label = "volume_handle_width",
+  )
+  val handleHeight by animateDpAsState(
+    targetValue = if (isInteracting) 22.dp else 18.dp,
+    animationSpec = if (reducedMotion) tween(0) else spring(stiffness = Spring.StiffnessMediumLow),
+    label = "volume_handle_height",
+  )
+
+  Row(
+    modifier = modifier,
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    Icon(
+      imageVector = if (sliderPercent <= 0f) Icons.RoundedFilled.VolumeOff else Icons.RoundedFilled.VolumeDown,
+      contentDescription = null,
+      tint = iconTint,
+      modifier = Modifier.size(20.dp),
+    )
+    BoxWithConstraints(
+      modifier =
+        Modifier
+          .weight(1f)
+          .height(32.dp)
+          .semantics {
+            progressBarRangeInfo = ProgressBarRangeInfo(sliderPercent, 0f..100f)
+            setProgress { targetValue ->
+              val clamped = targetValue.coerceIn(0f, 100f)
+              sliderPercent = clamped
+              latestOnVolumePercentChange(clamped.roundToInt())
+              true
+            }
+          }.pointerInput(isRtl) {
+            awaitEachGesture {
+              val down = awaitFirstDown(requireUnconsumed = false)
+              down.consume()
+              isInteracting = true
+              fun updateFromX(x: Float) {
+                val width = size.width.toFloat().coerceAtLeast(1f)
+                val rawFraction = (x / width).coerceIn(0f, 1f)
+                val fraction = if (isRtl) 1f - rawFraction else rawFraction
+                val percent = fraction * 100f
+                sliderPercent = percent
+                latestOnVolumePercentChange(percent.roundToInt())
+              }
+              updateFromX(down.position.x)
+              try {
+                while (true) {
+                  val event = awaitPointerEvent()
+                  val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                  if (!change.pressed) break
+                  change.consume()
+                  updateFromX(change.position.x)
+                }
+              } finally {
+                isInteracting = false
+              }
+            }
+          },
+      contentAlignment = Alignment.CenterStart,
+    ) {
+      val fraction = (sliderPercent / 100f).coerceIn(0f, 1f)
+      val visualFraction = if (isRtl) 1f - fraction else fraction
+      val gap = 4.dp
+      val usableWidth = (maxWidth - handleWidth).coerceAtLeast(0.dp)
+      val handleOffsetX = usableWidth * visualFraction
+      val leftTrackWidth = (handleOffsetX - gap).coerceAtLeast(0.dp)
+      val rightTrackStart = (handleOffsetX + handleWidth + gap).coerceAtMost(maxWidth)
+      val rightTrackWidth = (maxWidth - rightTrackStart).coerceAtLeast(0.dp)
+
+      if (leftTrackWidth > 0.dp) {
+        Box(
+          modifier =
+            Modifier
+              .width(leftTrackWidth)
+              .height(4.dp)
+              .clip(CircleShape)
+              .background(if (isRtl) inactiveColor else activeColor),
+        )
+      }
+      if (rightTrackWidth > 0.dp) {
+        Box(
+          modifier =
+            Modifier
+              .offset(x = rightTrackStart)
+              .width(rightTrackWidth)
+              .height(4.dp)
+              .clip(CircleShape)
+              .background(if (isRtl) activeColor else inactiveColor),
+        )
+      }
+      Box(
+        modifier =
+          Modifier
+            .offset(x = handleOffsetX)
+            .size(width = handleWidth, height = handleHeight)
+            .clip(CircleShape)
+            .background(activeColor),
+      )
+    }
+    Icon(
+      imageVector = Icons.RoundedFilled.VolumeUp,
+      contentDescription = null,
+      tint = iconTint,
+      modifier = Modifier.size(20.dp),
+    )
   }
 }

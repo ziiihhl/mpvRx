@@ -63,9 +63,12 @@ class SubtitlesPreferences(
   val imageSubsColor = preferenceStore.getInt("image_subs_color", Color.White.toArgb())
   val secondarySubPinchZoom = preferenceStore.getBoolean("secondary_sub_pinch_zoom", false)
 
+  val matchSubtitleSizeInPortrait = preferenceStore.getBoolean("sub_match_size_portrait", false)
+  val subtitlesInsideVideo = preferenceStore.getBoolean("sub_inside_video", false)
   val overrideAssSubs = preferenceStore.getBoolean("sub_override_ass")
   val forceRtlSubtitles = preferenceStore.getBoolean("sub_force_ltr", false)
   val blendSubtitlesWithVideo = preferenceStore.getBoolean("sub_blend_with_video", false)
+  val removeHI = preferenceStore.getBoolean("sub_remove_hi", false)
 
   val defaultSubDelay = preferenceStore.getInt("sub_default_delay")
   val defaultSubSpeed = preferenceStore.getFloat("sub_default_speed", 1f)
@@ -125,4 +128,11 @@ enum class SubtitleJustification(
   Center("center", Icons.RoundedFilled.FormatAlignCenter),
   Right("right", Icons.RoundedFilled.FormatAlignRight),
   Auto("auto", Icons.RoundedFilled.FormatAlignJustify),
+  ;
+
+  companion object {
+    /** The first asynchronous observation can be null; unrecognized native values select no override. */
+    fun fromMpvValue(value: String?): SubtitleJustification =
+      entries.firstOrNull { it.value == value } ?: Auto
+  }
 }

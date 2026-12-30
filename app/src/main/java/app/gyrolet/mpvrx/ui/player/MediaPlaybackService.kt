@@ -12,15 +12,18 @@
 package app.gyrolet.mpvrx.ui.player
 
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.database.SQLException
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -73,6 +76,8 @@ import app.gyrolet.mpvrx.repository.lyrics.LyricsRepository
 import app.gyrolet.mpvrx.ui.components.AppToast
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.floating.FloatingLyricsController
+import app.gyrolet.mpvrx.ui.player.floating.PopupPlayerWindow
+import app.gyrolet.mpvrx.ui.player.floating.popupVideo
 import app.gyrolet.mpvrx.utils.history.RecentlyPlayedOps
 import app.gyrolet.mpvrx.utils.logging.Log
 import app.gyrolet.mpvrx.utils.media.PlaybackStateEvents
@@ -101,10 +106,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 import java.lang.ref.WeakReference
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Background playback service for mpv, modelled on mpv-android's BackgroundPlaybackService. While
@@ -120,8 +127,6 @@ class MediaPlaybackService :
   companion object {
     private const val TAG = "MediaPlaybackService"
 
-    // Final state saves must outlive serviceScope, which is cancelled during teardown.
-    private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private const val NOTIFICATION_ID = 1
 
     // mpv-android's minimum-importance background playback channel.
@@ -138,6 +143,10 @@ class MediaPlaybackService :
     private const val POSITION_JUMP_PUBLISH_INTERVAL_MS = 500L
     private const val MEDIA_SESSION_DRIFT_TOLERANCE_SECONDS = 2.0
     private const val MAX_MEDIA_SESSION_QUEUE_ITEMS = 200
+
+    // MediaMetadata.Builder scales a DISPLAY_ICON over this size itself; keep owned artwork at
+    // or under it so that framework scale (which aborts in HWUI on a bad bitmap) never runs.
+    private const val NOTIFICATION_ARTWORK_MAX_PX = 512
     private const val VIDEO_CONTENT_INTENT_REQUEST_CODE = 1100
     private const val AUDIO_CONTENT_INTENT_REQUEST_CODE = 1101
     private const val CLOSE_ACTION_REQUEST_CODE = 1004
@@ -170,6 +179,10 @@ class MediaPlaybackService :
     const val ACTION_NOTIFICATION_SHUFFLE = "app.gyrolet.mpvrx.action.NOTIFICATION_SHUFFLE"
     const val ACTION_NOTIFICATION_FAVORITE = "app.gyrolet.mpvrx.action.NOTIFICATION_FAVORITE"
     const val ACTION_NOTIFICATION_STOP = "app.gyrolet.mpvrx.action.NOTIFICATION_STOP"
+    private const val ACTION_SHOW_POPUP = "app.gyrolet.mpvrx.action.SHOW_POPUP_PLAYER"
+    private const val EXTRA_POPUP_OWNER = "popup_owner"
+    private const val EXTRA_POPUP_GENERATION = "popup_generation"
+    private const val EXTRA_POPUP_GO_HOME = "popup_go_home"
     const val EXTRA_EXTERNAL_DISPLAY_ACTIVE = "external_display_active"
 
     @Volatile
@@ -188,8 +201,35 @@ class MediaPlaybackService :
 
     // mpv-android's stopServiceHandler: the player's return to the screen stops the service late.
     private const val STOP_BACKGROUND_DELAY_MS = 1_000L
+
+    // Bounded re-checks for an eof-reached edge whose position validation raced a settling seek.
+    private const val EOF_VALIDATION_RETRY_DELAY_MS = 200L
+    private const val EOF_VALIDATION_RETRY_ATTEMPTS = 25
     private val stopBackgroundHandler = Handler(Looper.getMainLooper())
-    private val stopBackgroundRunnable = Runnable { stopBackground() }
+    private val stopBackgroundRunnable = Runnable { if (activeInstance?.isPopupPlayerOpen != true) stopBackground() }
+
+    internal fun requestPopupPlayer(
+      context: Context,
+      ownerToken: Long,
+      generation: Long,
+      goHome: Boolean,
+    ): Boolean {
+      val intent =
+        Intent(context, MediaPlaybackService::class.java)
+          .setAction(ACTION_SHOW_POPUP)
+          .putExtra(EXTRA_POPUP_OWNER, ownerToken)
+          .putExtra(EXTRA_POPUP_GENERATION, generation)
+          .putExtra(EXTRA_POPUP_GO_HOME, goHome)
+      try {
+        ContextCompat.startForegroundService(context, intent)
+        return true
+      } catch (error: IllegalStateException) {
+        Log.w(TAG, "Could not start the popup playback service", error)
+      } catch (error: SecurityException) {
+        Log.w(TAG, "Could not start the popup playback service", error)
+      }
+      return false
+    }
 
     /**
      * mpv-android's onPause: playback goes on off the player screen, so the service starts and
@@ -261,8 +301,17 @@ class MediaPlaybackService :
           if (value) {
             service.handingBackToActivity = true
             service.abandonAudioOwnership()
+            service.hidePopupPlayer()
           } else {
             service.handingBackToActivity = false
+            // The foreground owner may have consumed the eof-reached edge with a failed
+            // position validation (scrub-to-end race), after which no new property edge
+            // will come; re-check once as detached ownership takes over. The handler's own
+            // guards (generation, handled marker, eof property, position) make this a
+            // no-op unless a real end-of-file is actually pending.
+            service.serviceScope.launch {
+              service.handleDetachedEndOfFile(PlaybackSession.state.value.generation)
+            }
           }
           service.updatePlaybackWakeLock()
         }
@@ -271,9 +320,12 @@ class MediaPlaybackService :
 
     internal fun takeAudioOwnershipForDetachedPlayback(): Boolean = activeInstance?.takeAudioOwnership() == true
 
-    /** Whether the favorite of [item] is a music one, as the notification's heart files it. */
-    internal fun favoritePlaysAsAudio(item: PlaybackItem): Boolean =
+    /** Whether [item] currently plays as audio (music layout), even if the file has video. */
+    internal fun playsAsAudio(item: PlaybackItem): Boolean =
       activeInstance?.let { service -> service.resolveNotificationIsAudio(item, service.notificationIsAudio) } == true
+
+    /** Whether the favorite of [item] is a music one, as the notification's heart files it. */
+    internal fun favoritePlaysAsAudio(item: PlaybackItem): Boolean = playsAsAudio(item)
 
     /** A play action by the user: takes focus back even from an app that only borrowed it. */
     internal fun reclaimAudioFocusForPlay(): Boolean = activeInstance?.takeAudioOwnership(reclaim = true) == true
@@ -281,6 +333,13 @@ class MediaPlaybackService :
     // In-app full player transport. It shares the detached owner's queue handling, notification
     // updates and forced state saves, exactly like the notification and media-session controls.
     internal fun skipToNextFromApp(): Boolean = activeInstance?.playNextFromSession() == true
+
+    /**
+     * A scrub in the in-app player settled at the end of the file; the detached owner
+     * re-checks end-of-file deterministically instead of relying on the one-shot edge.
+     */
+    internal fun handleSeekSettledAtEndFromApp(): Boolean =
+      activeInstance?.handleDetachedSeekSettledAtEnd() == true
 
     internal fun skipToPreviousFromApp() {
       activeInstance?.playPreviousFromSession()
@@ -511,6 +570,8 @@ class MediaPlaybackService :
   private var externalDisplayWakeLock: PowerManager.WakeLock? = null
   private var playbackWakeLock: PowerManager.WakeLock? = null
   private val audioManager by lazy { getSystemService(AUDIO_SERVICE) as AudioManager }
+  private val keyguardManager by lazy { getSystemService(KEYGUARD_SERVICE) as KeyguardManager }
+  private val powerManager by lazy { getSystemService(POWER_SERVICE) as PowerManager }
 
   // Mutated from the framework's audio-focus callback thread as well as serviceScope and the
   // Activity's main thread; stale reads here strand focus and permanently duck other apps.
@@ -527,12 +588,17 @@ class MediaPlaybackService :
       publishForegroundActive()
     }
 
+  private var popupWindow: PopupPlayerWindow? = null
+  private var popupSkipJob: Job? = null
+  internal val isPopupPlayerOpen: Boolean get() = popupWindow != null
+
   @Volatile private var resumeAfterFocusGain = false
 
   @Volatile private var volumeBeforeDuck: Double? = null
   private var noisyReceiverRegistered = false
   private var playbackObserversStarted = false
   private var handledEofGeneration: Long? = null
+  private var eofValidationRetryJob: Job? = null
 
   @Volatile
   private var foregroundReady = false
@@ -574,7 +640,7 @@ class MediaPlaybackService :
           if (!ownsAudioFocus) return@OnAudioFocusChangeListener
           hasAudioFocus = true
           restoreDuckedVolume()
-          if (resumeAfterFocusGain) PlaybackSession.setPropertyBoolean("pause", false)
+          if (resumeAfterFocusGain) PlaybackSession.resumePlaybackUnlessAtEof()
           resumeAfterFocusGain = false
         }
       }
@@ -590,6 +656,21 @@ class MediaPlaybackService :
           intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY
         ) {
           PlaybackSession.setPropertyBoolean("pause", true)
+        }
+      }
+    }
+
+  private val popupScreenReceiver =
+    object : BroadcastReceiver() {
+      override fun onReceive(
+        context: Context,
+        intent: Intent,
+      ) {
+        if (intent.action == Intent.ACTION_SCREEN_OFF &&
+          isPopupPlayerOpen &&
+          !playerPreferences.videoBackgroundPlayback.get()
+        ) {
+          pausePopupPlayback()
         }
       }
     }
@@ -613,7 +694,7 @@ class MediaPlaybackService :
     if (active) {
       if (externalDisplayWakeLock?.isHeld != true) {
         externalDisplayWakeLock =
-          (getSystemService(POWER_SERVICE) as PowerManager)
+          powerManager
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$TAG:external-display")
             .apply { acquire() }
       }
@@ -638,7 +719,7 @@ class MediaPlaybackService :
     runCatching {
       if (shouldHold) {
         val wakeLock =
-          playbackWakeLock ?: (getSystemService(POWER_SERVICE) as PowerManager)
+          playbackWakeLock ?: powerManager
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$TAG:background-playback")
             .apply { setReferenceCounted(false) }
             .also { playbackWakeLock = it }
@@ -750,7 +831,18 @@ class MediaPlaybackService :
 
     serviceScope.launch {
       // Includes pause, EOF, error, stop and native shutdown; no periodic wake-up timer.
-      PlaybackSession.state.collect { updatePlaybackWakeLock() }
+      PlaybackSession.state.collect { session ->
+        if (isPopupPlayerOpen &&
+          (session.currentItem == null ||
+            session.currentItem.declaredMediaKind() == DeclaredPlaybackMediaKind.AUDIO ||
+            session.phase == PlaybackPhase.ERROR)
+        ) {
+          dismissPopupPlayer()
+        } else if (!session.paused && isPopupPlaybackBlockedByScreen()) {
+          pausePopupPlayback()
+        }
+        updatePlaybackWakeLock()
+      }
     }
 
     serviceScope.launch {
@@ -779,6 +871,7 @@ class MediaPlaybackService :
         }
     }
 
+
     serviceScope.launch {
       audioPreferences.ignoreAudioFocus.changes().distinctUntilChanged().collect { ignore ->
         if (mpvAccessReleased) return@collect
@@ -797,11 +890,14 @@ class MediaPlaybackService :
       // Audio always keeps playing in the background. Turning the video switch off ends a video
       // that is already playing there.
       playerPreferences.videoBackgroundPlayback.changes().distinctUntilChanged().drop(1).collect { enabled ->
+        if (!enabled && isPopupPlaybackBlockedByScreen()) pausePopupPlayback()
         val item = PlaybackSession.state.value.currentItem
         val isAudio =
           item != null && (item.audiobook != null || resolveNotificationIsAudio(item, usesAudioBackgroundPlayback))
         // Only a video that already plays detached; a player on screen or a projected video keeps it.
-        if (!enabled && !isAudio && canHandleDetachedTransport() && externalDisplayWakeLock?.isHeld != true) {
+        if (!enabled && !isAudio && canHandleDetachedTransport() &&
+          !isPopupPlayerOpen && externalDisplayWakeLock?.isHeld != true
+        ) {
           Log.d(TAG, "Video background playback disabled; stopping service")
           stopDetachedPlaybackIfNeeded()
           backgroundRequested = false
@@ -813,6 +909,7 @@ class MediaPlaybackService :
     serviceScope.launch {
       var previous: PlaybackQueueState? = null
       PlaybackSession.queue.collect { queue ->
+        popupWindow?.updateNavigation(queue)
         syncQueueState(queue, previous)
         previous = queue
       }
@@ -962,14 +1059,21 @@ class MediaPlaybackService :
     val hasMedia = hasSessionMedia()
     // A widget, mini player or media button pressed while no player is on screen controls playback
     // off the player screen, which always keeps its notification.
-    if (intent?.action != null && !activityForeground && hasMedia) backgroundRequested = true
+    if (action != null && action != ACTION_SHOW_POPUP && !activityForeground && hasMedia) {
+      backgroundRequested = true
+    }
 
     // As in mpv-android, every start posts the notification and makes this a foreground service.
     if (!startForegroundNotification()) {
+      if (action == ACTION_SHOW_POPUP) notifyPopupFailure()
       stopSelf(startId)
       return START_NOT_STICKY
     }
     foregroundReady = true
+    if (intent?.action == ACTION_SHOW_POPUP) {
+      showPopupPlayer(intent)
+      return START_NOT_STICKY
+    }
     if (backgroundRequested) {
       // Detached playback takes audio focus only now: Android 15 refuses it before the promotion.
       val session = PlaybackSession.state.value
@@ -1003,6 +1107,191 @@ class MediaPlaybackService :
       }
       ACTION_NOTIFICATION_FAVORITE -> toggleCurrentItemFavorite()
       else -> MediaButtonReceiver.handleIntent(mediaSession, intent)
+    }
+  }
+
+  /** Shows the floating popup player over other apps for the current video, if permitted. */
+  private fun showPopupPlayer(intent: Intent) {
+    if (isPopupPlayerOpen) return
+    if (!Settings.canDrawOverlays(this)) {
+      failPopupPlayer("Popup player needs the display-over-other-apps permission")
+      return
+    }
+    val owner = playerActivity
+    val activity = owner?.get()
+    val ownerToken = intent.getLongExtra(EXTRA_POPUP_OWNER, 0)
+    val generation = intent.getLongExtra(EXTRA_POPUP_GENERATION, 0)
+    val goHome = intent.getBooleanExtra(EXTRA_POPUP_GO_HOME, false)
+    if (!hasSessionMedia() || activity?.ownsPopupRequest(ownerToken, generation) != true) {
+      failPopupPlayer("Popup play no longer has a visible player for the requested video")
+      return
+    }
+    val window =
+      try {
+        PopupPlayerWindow(
+          context = this,
+          preferences = playerPreferences,
+          onExpand = ::openPlayerFromPopup,
+          onClose = ::closeFromMediaControls,
+          onPlayPause = {
+            setMediaPlayback(shouldPlay = PlaybackSession.state.value.paused)
+          },
+          onSkip = ::skipPopupVideo,
+          onReady = {
+            if (owner.get()?.leaveFullPlayerForPopup(ownerToken, generation, goHome) == true) {
+              backgroundRequested = true
+              stopBackgroundHandler.removeCallbacks(stopBackgroundRunnable)
+            } else {
+              failPopupPlayer("The full player could not hand off to the popup")
+            }
+          },
+          onUnavailable = ::failPopupPlayer,
+        )
+      } catch (error: IllegalStateException) {
+        Log.w(TAG, "Could not create the popup player window", error)
+        failPopupPlayer("Popup display is unavailable")
+        return
+      }
+    try {
+      ContextCompat.registerReceiver(
+        this,
+        popupScreenReceiver,
+        IntentFilter(Intent.ACTION_SCREEN_OFF),
+        ContextCompat.RECEIVER_NOT_EXPORTED,
+      )
+    } catch (error: SecurityException) {
+      Log.w(TAG, "Could not observe screen lock for the popup player", error)
+      failPopupPlayer("Could not register the popup player's screen receiver")
+      return
+    }
+    popupWindow = window
+    window.updateNavigation(PlaybackSession.queue.value)
+    serviceScope.launch {
+      val prepared = activity.preparePopupPlayerSurface(ownerToken, generation)
+      if (popupWindow !== window) return@launch
+      if (!prepared || !window.show()) failPopupPlayer("Could not attach the popup player window")
+    }
+  }
+
+  internal fun hidePopupPlayer() {
+    val window = popupWindow ?: return
+    popupWindow = null
+    popupSkipJob?.cancel()
+    unregisterReceiver(popupScreenReceiver)
+    window.remove()
+    playerActivity?.get()?.setPopupPlayerSurfaceActive(false)
+  }
+
+  private fun isPopupPlaybackBlockedByScreen(): Boolean =
+    isPopupPlayerOpen && !playerPreferences.videoBackgroundPlayback.get() &&
+      (!powerManager.isInteractive || keyguardManager.isDeviceLocked)
+
+  private fun pausePopupPlayback() {
+    PlaybackSession.setPropertyBoolean("pause", true)
+    abandonAudioOwnership()
+  }
+
+  private fun skipPopupVideo(next: Boolean) {
+    val window = popupWindow ?: return
+    if (popupSkipJob?.isActive == true || !canHandleTransportAction() || isPopupPlaybackBlockedByScreen()) return
+    val target = PlaybackSession.queue.value.popupVideo(next) ?: return
+    val session = PlaybackSession.state.value
+    val pendingSave = playbackStateSaveJob
+    popupSkipJob =
+      serviceScope.launch {
+        val resumePosition =
+          withContext(Dispatchers.IO) {
+            pendingSave?.cancelAndJoin()
+            // Write the outgoing bookmark before looking up the new one. An immediate reverse
+            // skip then finds this position instead of the last periodic save.
+            session.currentItem?.stableId?.let { identifier ->
+              capturePlaybackStateSnapshot(identifier, oldState = null)?.let { persistPlaybackState(identifier, it) }
+            }
+            popupResumePosition(target)
+          }
+        if (popupWindow !== window || !canHandleTransportAction() || isPopupPlaybackBlockedByScreen() ||
+          !PlaybackSession.isCurrentGeneration(session.generation)
+        ) {
+          return@launch
+        }
+        if (!takeAudioOwnership(reclaim = true)) {
+          Log.d(TAG, "Could not take audio focus for the popup video skip")
+          return@launch
+        }
+        val item = PlaybackSession.playPopupVideo(next, session.generation, target.queueEntryId, resumePosition)
+        if (item != null) {
+          applySessionItem(item)
+        } else {
+          Log.d(TAG, "The requested popup video is no longer available")
+          refreshTransportControls()
+        }
+      }
+  }
+
+  private suspend fun popupResumePosition(item: PlaybackItem): Double? {
+    val mode = playerPreferences.resumePlaybackMode.get()
+    if (!playerPreferences.savePositionOnQuit.get() ||
+      (mode != ResumePlaybackMode.Always && mode != ResumePlaybackMode.MinimumDuration)
+    ) {
+      return null
+    }
+    val saved =
+      try {
+        PlaybackStateWriteCoordinator.shared.awaitPending(item.stableId)
+        playbackStateRepository.getVideoDataByTitle(item.stableId)
+          ?: PlaybackIdentity.forUri(item.originalUri)
+            .takeUnless { it == item.stableId }
+            ?.let {
+              PlaybackStateWriteCoordinator.shared.awaitPending(it)
+              playbackStateRepository.getVideoDataByTitle(it)
+            }
+      } catch (error: SQLException) {
+        Log.w(TAG, "Could not read the popup video's saved position", error)
+        return null
+      } ?: return null
+    val position = saved.lastPosition.takeIf { it > 3 } ?: return null
+    if (mode == ResumePlaybackMode.MinimumDuration) {
+      val duration =
+        item.durationSeconds?.takeIf { it > 0 }?.toLong()
+          ?: saved.timeRemaining.takeIf { it > 0 }?.let { position.toLong() + it }
+          ?: return null
+      if (duration < playerPreferences.minimumResumeDurationSeconds.get().coerceAtLeast(0)) return null
+    }
+    return position.toDouble()
+  }
+
+  private fun dismissPopupPlayer() {
+    hidePopupPlayer()
+    if (!backgroundRequested || activityForeground) {
+      backgroundRequested = false
+      leaveForeground("the popup did not leave the full player")
+    }
+  }
+
+  private fun failPopupPlayer(message: String) {
+    Log.w(TAG, message)
+    dismissPopupPlayer()
+    notifyPopupFailure()
+  }
+
+  private fun notifyPopupFailure() {
+    AppToast.error(this, getString(R.string.popup_play_failed))
+  }
+
+  private fun openPlayerFromPopup() {
+    if (activityForeground && !backgroundRequested) {
+      dismissPopupPlayer()
+      return
+    }
+    try {
+      // The visible overlay can launch the Activity. Keep rendering here until it takes over.
+      startActivity(buildPlayerIntent())
+    } catch (error: ActivityNotFoundException) {
+      Log.w(TAG, "Could not open the full player from the popup", error)
+      AppToast.error(this, getString(R.string.popup_play_expand_failed))
+    } catch (error: SecurityException) {
+      Log.w(TAG, "Could not open the full player from the popup", error)
+      AppToast.error(this, getString(R.string.popup_play_expand_failed))
     }
   }
 
@@ -1101,6 +1390,7 @@ class MediaPlaybackService :
     reason: String,
     startId: Int = lastStartId,
   ) {
+    hidePopupPlayer()
     if (foregroundReady) Log.d(TAG, "Media notification removed: $reason")
     foregroundReady = false
     quietNotificationPosted = false
@@ -1166,8 +1456,8 @@ class MediaPlaybackService :
     if (source == null && thumbnail == null) return false
     if (source != null && source === lastThumbnailSource?.get() && thumbnail?.isRecycled == false) return false
     val ownedCopy =
-      source?.let { bitmap ->
-        runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+      source?.takeUnless { it.isRecycled }?.let { bitmap ->
+        runCatching { ownedNotificationArtwork(bitmap) }.getOrNull()
       }
     val previous = thumbnail
     lastThumbnailSource = source?.let(::WeakReference)
@@ -1176,6 +1466,24 @@ class MediaPlaybackService :
     // be parcelling it on another thread (mpv END_FILE calls this off the main thread). Pixels live
     // on the Java heap since API 26, so dropping the reference is enough.
     return previous !== ownedCopy
+  }
+
+  /**
+   * A private copy of shared artwork, bounded to what media notifications need. The copy detaches
+   * it from thumbnail caches that own (and may recycle) their instances, and the size bound keeps
+   * MediaMetadata.Builder from scaling the display icon itself: that framework scale draws the
+   * bitmap through HWUI, where a recycled or hardware bitmap aborts the process (toBitmap)
+   * instead of throwing a catchable exception.
+   */
+  private fun ownedNotificationArtwork(source: Bitmap): Bitmap? {
+    val maxDimension = maxOf(source.width, source.height)
+    if (maxDimension > NOTIFICATION_ARTWORK_MAX_PX) {
+      val scale = NOTIFICATION_ARTWORK_MAX_PX.toFloat() / maxDimension
+      val scaledWidth = (source.width * scale).roundToInt().coerceAtLeast(1)
+      val scaledHeight = (source.height * scale).roundToInt().coerceAtLeast(1)
+      return Bitmap.createScaledBitmap(source, scaledWidth, scaledHeight, true)
+    }
+    return source.copy(Bitmap.Config.ARGB_8888, false)
   }
 
   fun setPlaylistInfo(isAudio: Boolean) {
@@ -1252,22 +1560,22 @@ class MediaPlaybackService :
     volumeBeforeDuck = null
   }
 
-  private fun playNextFromSession(): Boolean {
-    if (!canHandleTransportAction()) return false
+  private fun playNextFromSession(): Boolean = playAdjacentFromSession(next = true)
+
+  private fun playPreviousFromSession() {
+    playAdjacentFromSession(next = false)
+  }
+
+  private fun playAdjacentFromSession(next: Boolean): Boolean {
+    if (!canHandleTransportAction() || isPopupPlaybackBlockedByScreen()) return false
     schedulePlaybackStateSave(force = true)
-    val item = PlaybackSession.playNext()
+    val item = if (next) PlaybackSession.playNext() else PlaybackSession.playPrevious()
     if (item == null) {
       refreshTransportControls()
       return false
     }
     applySessionItem(item)
     return true
-  }
-
-  private fun playPreviousFromSession() {
-    if (!canHandleTransportAction()) return
-    schedulePlaybackStateSave(force = true)
-    PlaybackSession.playPrevious()?.let(::applySessionItem) ?: refreshTransportControls()
   }
 
   private fun playQueueItemFromSession(index: Int): Boolean {
@@ -1316,11 +1624,20 @@ class MediaPlaybackService :
     return true
   }
 
+  private fun hasAudioChapters(): Boolean =
+    nativeChapterCount > 1 &&
+      notificationIsAudio &&
+      PlaybackSession.queue.value.currentItem
+        ?.audiobook == null
+
   private fun handleMediaSkipAction(next: Boolean) {
     if (!canHandleTransportAction()) return
     val gesture = if (next) gesturePreferences.mediaNextGesture else gesturePreferences.mediaPreviousGesture
     when (gesture.get()) {
-      SingleActionGesture.Seek -> if (next) playNextFromSession() else playPreviousFromSession()
+      SingleActionGesture.Seek ->
+        if (!PlaybackSession.stepAudioChapter(next)) {
+          if (next) playNextFromSession() else playPreviousFromSession()
+        }
       SingleActionGesture.PlayPause -> setMediaPlayback()
       SingleActionGesture.Custom -> {
         val key = if (next) CustomKeyCodes.MediaNext else CustomKeyCodes.MediaPrevious
@@ -1513,7 +1830,12 @@ class MediaPlaybackService :
 
   private fun setMediaPlayback(shouldPlay: Boolean? = null) {
     val play = shouldPlay ?: (PlaybackSession.getPropertyBoolean("pause") != false)
-    if (play && !PlaybackSession.state.value.surfaceAttached && !takeAudioOwnership(reclaim = true)) return
+    if (play &&
+      (isPopupPlaybackBlockedByScreen() ||
+        ((isPopupPlayerOpen || !PlaybackSession.state.value.surfaceAttached) && !takeAudioOwnership(reclaim = true)))
+    ) {
+      return
+    }
     paused = !play
     PlaybackSession.setPropertyBoolean("pause", paused)
     refreshTransportControls()
@@ -1717,26 +2039,39 @@ class MediaPlaybackService :
   private fun handleDetachedEndOfFile(
     expectedGeneration: Long,
     naturalEnd: Boolean = false,
+    allowSettledTrackEnd: Boolean = false,
   ) {
     // A retained TextureView, mini player or external display is not an Activity playback owner.
     // Only the foreground handoff decides whether the Activity or service advances the queue.
-    if (!canHandleDetachedTransport() || !foregroundReady) return
+    if (!canHandleDetachedTransport() || !foregroundReady || isPopupPlaybackBlockedByScreen()) return
     val state = PlaybackSession.state.value
     if (state.generation != expectedGeneration || handledEofGeneration == expectedGeneration) return
-    if (state.phase !in setOf(PlaybackPhase.READY, PlaybackPhase.BACKGROUND) &&
-      !(naturalEnd && state.phase == PlaybackPhase.IDLE)
-    ) {
-      return
-    }
-    if (!naturalEnd) {
+    // A queued END_FILE can belong to the outgoing video even if a new load is ready by now.
+    if (naturalEnd) {
+      if (state.phase != PlaybackPhase.IDLE) return
+    } else {
+      if (state.phase != PlaybackPhase.READY && state.phase != PlaybackPhase.BACKGROUND) return
       if (PlaybackSession.getPropertyBoolean("eof-reached") != true) return
       // Read the live timeline here; the notification's throttled/coroutine-updated fields can
       // still describe the previous position when the EOF property event arrives.
       val duration = PlaybackSession.getPropertyDouble("duration") ?: mediaDurationSeconds
       val position = PlaybackSession.getPropertyDouble("time-pos") ?: currentPositionSeconds
-      if (!PlaybackSession.isAtFileEnd(duration, position)) return
+      if (!PlaybackSession.isAtFileEnd(duration, position) &&
+        (!allowSettledTrackEnd || !PlaybackSession.hasSettledTrackEnd(expectedGeneration))
+      ) {
+        // Same one-shot-edge race as the foreground owner: a seek still settling can fail
+        // validation here and eof-reached will not fire again once it lands. Re-check
+        // boundedly instead of stranding detached playback paused on the last frame.
+        scheduleEofValidationRetry(expectedGeneration)
+        return
+      }
     }
     handledEofGeneration = expectedGeneration
+    // Capture while the completed generation is still loaded (or, after a natural
+    // END_FILE, from the session's stashed end state). An async forced save after
+    // advancing could miss it once load() replaces the native timeline.
+    PlaybackSession.markPlaybackCompleted(expectedGeneration)
+    savePlaybackStateNow()
     if (PlaybackSession.handleSleepTimerEndOfSong(expectedGeneration)) return
     if (AudiobookPlayback.handleEndOfFile()) return
     val queueState = PlaybackSession.queue.value
@@ -1758,6 +2093,44 @@ class MediaPlaybackService :
       }
       else -> stopPlaybackAndService()
     }
+  }
+
+  /**
+   * The in-app player's scrub settled at the end of the file. Like the foreground owner,
+   * re-check deterministically: the eof-reached edge may have fired before the seek landed
+   * and been cancelled by the seek's own eof clear, or never fired for a seek that landed
+   * while paused for the scrub. The handler's generation and handled-marker guards (and its
+   * validation retry when the position has not caught up yet) keep this to one outcome.
+   */
+  private fun handleDetachedSeekSettledAtEnd(): Boolean {
+    if (!canHandleDetachedTransport() || !foregroundReady || isPopupPlaybackBlockedByScreen()) return false
+    val generation = PlaybackSession.state.value.generation
+    if (handledEofGeneration == generation) return true
+    serviceScope.launch { handleDetachedEndOfFile(generation) }
+    return true
+  }
+
+  /**
+   * Re-runs [handleDetachedEndOfFile] after its position validation rejected an eof-reached
+   * edge. Validation failures are side-effect free (the handled marker, sleep timer and
+   * audiobook handling all run after it), so re-entry cannot double-apply them. The loop
+   * stops on generation change, on the handled marker being set, or on eof-reached clearing
+   * (a seek away, which also cancels it from the property handler), and is bounded so a
+   * genuine mid-file eof flip cannot spin forever. Teardown cancels it via [serviceScope].
+   */
+  private fun scheduleEofValidationRetry(generation: Long) {
+    if (eofValidationRetryJob?.isActive == true) return
+    eofValidationRetryJob =
+      serviceScope.launch {
+        repeat(EOF_VALIDATION_RETRY_ATTEMPTS) {
+          delay(EOF_VALIDATION_RETRY_DELAY_MS)
+          if (PlaybackSession.state.value.generation != generation) return@launch
+          if (handledEofGeneration == generation) return@launch
+          if (PlaybackSession.getPropertyBoolean("eof-reached") != true) return@launch
+          handleDetachedEndOfFile(generation, allowSettledTrackEnd = it >= 1)
+          if (handledEofGeneration == generation) return@launch
+        }
+      }
   }
 
   private fun setupMediaSession() {
@@ -1961,7 +2334,7 @@ class MediaPlaybackService :
           PlaybackStateCompat.ACTION_PLAY_PAUSE or
           PlaybackStateCompat.ACTION_PAUSE
       if (duration > 0L) actions = actions or PlaybackStateCompat.ACTION_SEEK_TO
-      if (queueState.items.size > 1) {
+      if (queueState.items.size > 1 || hasAudioChapters()) {
         actions = actions or PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or PlaybackStateCompat.ACTION_SKIP_TO_NEXT
       }
       if (queueState.currentItem != null && queueState.currentItem?.audiobook == null) {
@@ -2048,9 +2421,9 @@ class MediaPlaybackService :
 
   private fun sanitizedPositionMs(): Long {
     // Queue selection publishes the incoming title before native loadfile replaces the old file.
-    // Never put the outgoing position (or a cached position) under the incoming notification.
+    // Only a position scoped to the loaded generation belongs in the incoming notification.
     currentPositionSeconds =
-      PlaybackSession.readLoadedPlaybackState(mediaIdentifier) { position, _, _ -> position } ?: 0.0
+      PlaybackSession.cachedLoadedPositionSeconds(mediaIdentifier) ?: 0.0
     val seconds = currentPositionSeconds.takeIf { it.isFinite() && it > 0.0 } ?: return 0L
     return (seconds * 1000.0)
       .coerceAtMost(Long.MAX_VALUE.toDouble())
@@ -2110,44 +2483,47 @@ class MediaPlaybackService :
   private fun showsQueueMode(item: PlaybackItem?): Boolean =
     item != null && item.audiobook == null && resolveNotificationIsAudio(item, notificationIsAudio)
 
-  private fun buildContentIntent(): PendingIntent {
+  private fun buildPlayerIntent(): Intent {
     val currentItem = PlaybackSession.queue.value.currentItem
     val isAudio =
       notificationIsAudio || currentItem?.declaredMediaKind() == DeclaredPlaybackMediaKind.AUDIO
     val targetUri = currentItem?.originalUri?.takeIf { it.isNotBlank() } ?: mediaUri
     val targetTitle = currentItem?.title?.takeIf { it.isNotBlank() } ?: mediaTitle
     val targetIdentifier = currentItem?.stableId?.takeIf { it.isNotBlank() } ?: mediaIdentifier
-    val contentIntent =
-      Intent(this, PlayerActivity::class.java).apply {
-        action = ACTION_OPEN_PLAYER
-        type = currentItem?.mimeType ?: "audio/*".takeIf { isAudio }
-        targetUri?.let { putExtra("uri", it) }
-        putExtra("title", targetTitle)
-        putExtra("media_identifier", targetIdentifier)
-        putExtra(
-          "position",
-          (
-            currentPositionSeconds
-              .takeIf { it.isFinite() && it > 0.0 }
-              ?.toLong()
-              ?: 0L
-          ).coerceIn(0L, Int.MAX_VALUE.toLong())
-            .toInt(),
-        )
-        putExtra("launch_source", "notification")
-        putExtra("internal_launch", true)
-        putExtra("is_audio", isAudio)
-        putExtra("media_library_audio", isAudio)
-        currentItem?.audiobook?.let { book ->
-          putExtra(AudiobookPlayback.EXTRA_BOOK_ID, book.bookId)
-          putExtra(AudiobookPlayback.EXTRA_TRACK_ID, book.trackId)
-        }
-        flags =
-          Intent.FLAG_ACTIVITY_SINGLE_TOP or
-          Intent.FLAG_ACTIVITY_CLEAR_TOP or
-          Intent.FLAG_ACTIVITY_NEW_TASK
+    return Intent(this, PlayerActivity::class.java).apply {
+      action = ACTION_OPEN_PLAYER
+      type = currentItem?.mimeType ?: "audio/*".takeIf { isAudio }
+      targetUri?.let { putExtra("uri", it) }
+      putExtra("title", targetTitle)
+      putExtra("media_identifier", targetIdentifier)
+      putExtra(
+        "position",
+        (
+          currentPositionSeconds
+            .takeIf { it.isFinite() && it > 0.0 }
+            ?.toLong()
+            ?: 0L
+        ).coerceIn(0L, Int.MAX_VALUE.toLong())
+          .toInt(),
+      )
+      putExtra("launch_source", "notification")
+      putExtra("internal_launch", true)
+      putExtra("is_audio", isAudio)
+      putExtra("media_library_audio", isAudio)
+      currentItem?.audiobook?.let { book ->
+        putExtra(AudiobookPlayback.EXTRA_BOOK_ID, book.bookId)
+        putExtra(AudiobookPlayback.EXTRA_TRACK_ID, book.trackId)
       }
+      flags =
+        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+        Intent.FLAG_ACTIVITY_NEW_TASK
+    }
+  }
 
+  private fun buildContentIntent(): PendingIntent {
+    val contentIntent = buildPlayerIntent()
+    val isAudio = contentIntent.getBooleanExtra("is_audio", false)
     return PendingIntent.getActivity(
       this,
       if (isAudio) AUDIO_CONTENT_INTENT_REQUEST_CODE else VIDEO_CONTENT_INTENT_REQUEST_CODE,
@@ -2223,7 +2599,7 @@ class MediaPlaybackService :
     val queue = PlaybackSession.queue.value
     val sideButtons =
       queue.currentItem?.let(::notificationSideButtons) ?: NotificationSideButtons(left = null, right = closeButton())
-    val hasSkipActions = queue.items.size > 1
+    val hasSkipActions = queue.items.size > 1 || hasAudioChapters()
     val actions = mutableListOf<NotificationCompat.Action>()
 
     fun add(action: NotificationCompat.Action): Int = actions.size.also { actions += action }
@@ -2448,6 +2824,7 @@ class MediaPlaybackService :
         if (nativeChapterCount == count) return@launch
         nativeChapterCount = count
         updateMediaSessionPlaybackState()
+        updateNotification()
       }
     }
   }
@@ -2462,9 +2839,14 @@ class MediaPlaybackService :
           paused = value
           // Any start of detached playback, including a new song that starts on its own, takes
           // audio focus so other apps pause. Without it (a call) playback waits instead.
-          if (!value && canHandleDetachedTransport() && !hasAudioFocus && !takeAudioOwnership()) {
-            paused = true
-            PlaybackSession.setPropertyBoolean("pause", true)
+          if (!value && canHandleDetachedTransport()) {
+            if (isPopupPlaybackBlockedByScreen()) {
+              paused = true
+              pausePopupPlayback()
+            } else if (!hasAudioFocus && !takeAudioOwnership()) {
+              paused = true
+              PlaybackSession.setPropertyBoolean("pause", true)
+            }
           }
           updateMediaSessionPlaybackState()
           updateNotification()
@@ -2477,9 +2859,14 @@ class MediaPlaybackService :
         serviceScope.launch {
           if (value) {
             handleDetachedEndOfFile(generation)
-          } else if (handledEofGeneration == generation) {
-            // Repeat-one and a user seek can reach EOF again within the same media generation.
-            handledEofGeneration = null
+          } else {
+            // Eof cleared (seeked away or repeat-one restarted): any pending validation
+            // retry is obsolete, and a later EOF in this generation must be handled afresh.
+            eofValidationRetryJob?.cancel()
+            eofValidationRetryJob = null
+            if (handledEofGeneration == generation) {
+              handledEofGeneration = null
+            }
           }
         }
       }
@@ -2692,13 +3079,7 @@ class MediaPlaybackService :
     val snapshot = capturePlaybackStateSnapshot(identifier, oldState = null) ?: return
 
     playbackStateSaveJob?.cancel()
-    persistenceScope.launch {
-      runCatching {
-        persistPlaybackState(identifier, snapshot)
-      }.onFailure { error ->
-        Log.e(TAG, "Error force-saving playback state", error)
-      }
-    }
+    enqueuePlaybackState(identifier, snapshot)
   }
 
   private fun savePlaybackStateBeforeTaskRemoval() {
@@ -2717,27 +3098,36 @@ class MediaPlaybackService :
     identifier: String,
     capturedSnapshot: PlaybackStateSnapshot,
   ) {
-    if (identifier.isBlank() || capturedSnapshot.mediaIdentifier != identifier) return
+    enqueuePlaybackState(identifier, capturedSnapshot)?.join()
+  }
 
-    runCatching {
-      val oldState = playbackStateRepository.getVideoDataByTitle(identifier)
-      val snapshot =
-        if (capturedSnapshot.externalSubtitles.isBlank() && !oldState?.externalSubtitles.isNullOrBlank()) {
-          capturedSnapshot.copy(externalSubtitles = oldState.externalSubtitles.orEmpty())
-        } else {
-          capturedSnapshot
-        }
-      val playbackState =
-        PlaybackStatePersistence.buildEntity(
-          oldState = oldState,
-          snapshot = snapshot,
-          savePositionOnQuit = playerPreferences.savePositionOnQuit.get(),
-          watchedThreshold = browserPreferences.watchedThreshold.get(),
-        )
-      playbackStateRepository.upsert(playbackState)
-      PlaybackStateEvents.notifyChanged(identifier)
-    }.onFailure { error ->
-      Log.e(TAG, "Error saving playback state from service", error)
+  private fun enqueuePlaybackState(
+    identifier: String,
+    capturedSnapshot: PlaybackStateSnapshot,
+  ): Job? {
+    if (identifier.isBlank() || capturedSnapshot.mediaIdentifier != identifier) return null
+
+    return PlaybackStateWriteCoordinator.shared.enqueue(capturedSnapshot) {
+      runCatching {
+        val oldState = playbackStateRepository.getVideoDataByTitle(identifier)
+        val snapshot =
+          if (capturedSnapshot.externalSubtitles.isBlank() && !oldState?.externalSubtitles.isNullOrBlank()) {
+            capturedSnapshot.copy(externalSubtitles = oldState.externalSubtitles.orEmpty())
+          } else {
+            capturedSnapshot
+          }
+        val playbackState =
+          PlaybackStatePersistence.buildEntity(
+            oldState = oldState,
+            snapshot = snapshot,
+            savePositionOnQuit = playerPreferences.savePositionOnQuit.get(),
+            watchedThreshold = browserPreferences.watchedThreshold.get(),
+          )
+        playbackStateRepository.upsert(playbackState)
+        PlaybackStateEvents.notifyChanged(identifier)
+      }.onFailure { error ->
+        Log.e(TAG, "Error saving playback state from service", error)
+      }
     }
   }
 
@@ -2751,12 +3141,14 @@ class MediaPlaybackService :
   ): PlaybackStateSnapshot? {
     if (identifier.isBlank()) return null
 
-    return PlaybackSession.readLoadedPlaybackState(identifier) { position, duration, item ->
+    return PlaybackSession.readLoadedPlaybackState(identifier) { position, duration, item, reachedEnd ->
+      val sessionManualSubtitles = captureSessionManualSubtitleSelection(identifier)
       PlaybackStateSnapshot(
         mediaIdentifier = identifier,
         mediaTitle = mediaTitle.ifBlank { identifier },
         currentPosition = position.toInt(),
         duration = duration.toInt(),
+        reachedEnd = reachedEnd,
         isPositionRestorePending =
           PlaybackSession.isPositionRestorePending(PlaybackSession.state.value.activeGeneration),
         isLive = PlaybackSession.isLiveMedia(),
@@ -2775,6 +3167,8 @@ class MediaPlaybackService :
         subSpeed = readMpvDouble("sub-speed", oldState?.subSpeed ?: DEFAULT_PLAYBACK_STATE_SUB_SPEED),
         aid = readMpvTrackId("aid", oldState?.aid ?: -1),
         sessionManualAudioId = captureSessionManualAudioId(identifier),
+        sessionManualSid = sessionManualSubtitles?.first,
+        sessionManualSecondarySid = sessionManualSubtitles?.second,
         audioDelayMs =
           (
             readMpvDouble(
@@ -2800,6 +3194,19 @@ class MediaPlaybackService :
     val current = readMpvTrackId("aid", -1)
     val currentSelectionId = if (current < 0) 0 else current
     return marked.takeIf { it == currentSelectionId }
+  }
+
+  /**
+   * Subtitle counterpart of [captureSessionManualAudioId]: same rule for the primary and
+   * secondary pair the user picked by hand (readMpvTrackId reports "no" as -1; the manual
+   * convention uses 0 for an off slot).
+   */
+  private fun captureSessionManualSubtitleSelection(identifier: String): Pair<Int, Int>? {
+    if (MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.SUBTITLE_TRACK_SELECTION)) return null
+    val marked = ManualSubtitleSelectionTracker.markedPair(identifier) ?: return null
+    val primary = readMpvTrackId("sid", -1).coerceAtLeast(0)
+    val secondary = readMpvTrackId("secondary-sid", -1).coerceAtLeast(0)
+    return marked.takeIf { it == (primary to secondary) }
   }
 
   private fun readMpvDouble(
@@ -2830,6 +3237,7 @@ class MediaPlaybackService :
   private fun releaseMpvAccessBeforeShutdown() {
     if (mpvAccessReleased) return
     stopFloatingLyrics()
+    hidePopupPlayer()
     mpvAccessReleased = true
     updatePlaybackWakeLock()
 
@@ -2882,12 +3290,13 @@ class MediaPlaybackService :
         null
       } else {
         PlaybackSession.state.value
-          .takeUnless { it.surfaceAttached }
+          .takeUnless { it.surfaceAttached && !isPopupPlayerOpen }
           ?.generation
       }
     try {
       Log.d(TAG, "Service destroyed")
 
+      hidePopupPlayer()
       updateExternalDisplayWakeLock(false)
       releaseMpvAccessBeforeShutdown()
       foregroundReady = false
@@ -2939,9 +3348,9 @@ class MediaPlaybackService :
   }
 
   override fun onTaskRemoved(rootIntent: Intent?) {
-    // A player still on screen (picture-in-picture lives in its own task) keeps playing when
-    // another mpvRx card is cleared.
-    if (activityForeground) {
+    // The popup is independent of the task that launched it. Finishing a task-root player
+    // can remove its Recents card even though the service still has a visible video.
+    if (activityForeground || isPopupPlayerOpen) {
       super.onTaskRemoved(rootIntent)
       return
     }

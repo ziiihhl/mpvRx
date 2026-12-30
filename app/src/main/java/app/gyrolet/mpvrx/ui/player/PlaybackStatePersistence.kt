@@ -10,10 +10,13 @@
 package app.gyrolet.mpvrx.ui.player
 
 import app.gyrolet.mpvrx.database.entities.PlaybackStateEntity
+import java.util.concurrent.atomic.AtomicLong
 
 internal const val PLAYBACK_STATE_MILLISECONDS_TO_SECONDS = 1000
 internal const val DEFAULT_PLAYBACK_STATE_SPEED = 1.0
 internal const val DEFAULT_PLAYBACK_STATE_SUB_SPEED = 1.0
+
+private val playbackStateCaptureOrder = AtomicLong()
 
 internal data class PlaybackStateSnapshot(
   val mediaIdentifier: String,
@@ -34,6 +37,13 @@ internal data class PlaybackStateSnapshot(
   // "no manual decision in this snapshot": buildEntity then keeps the stored manual record
   // untouched, so an automatic track change can never overwrite or erase it.
   val sessionManualAudioId: Int? = null,
+  // Non-null only when the user picked subtitle tracks by hand during this session and the
+  // pair current at capture time is still that pick ((0, 0) = subtitles off by hand). Both
+  // null means "no manual decision in this snapshot": buildEntity then keeps the stored
+  // manual record untouched, so an automatic track change can never overwrite or erase it.
+  // Subtitle counterpart of [sessionManualAudioId].
+  val sessionManualSid: Int? = null,
+  val sessionManualSecondarySid: Int? = null,
   // Separator-joined ("|") external audio URIs known to the capturing side. Blank keeps
   // the stored list, mirroring how the service treats externalSubtitles.
   val externalAudio: String = "",
@@ -41,6 +51,10 @@ internal data class PlaybackStateSnapshot(
   /** A live stream's position is a moment in a broadcast that will be gone on the next visit. */
   val isLive: Boolean = false,
   val isAudio: Boolean = false,
+  /** A validated EOF, independent of the last decoded frame's timestamp. */
+  val reachedEnd: Boolean = false,
+  /** Assigned while the native file is still locked, before any asynchronous database work. */
+  val captureOrder: Long = playbackStateCaptureOrder.incrementAndGet(),
 )
 
 internal object PlaybackStatePersistence {
@@ -60,6 +74,7 @@ internal object PlaybackStatePersistence {
           duration = snapshot.duration,
           savePositionOnQuit = savePositionOnQuit,
           isPositionRestorePending = snapshot.isPositionRestorePending,
+          reachedEnd = snapshot.reachedEnd,
         )
       }
     val duration = snapshot.duration
@@ -73,6 +88,24 @@ internal object PlaybackStatePersistence {
     val manualAudioId =
       if (hasManualAudioSelection) {
         snapshot.sessionManualAudioId ?: oldState?.manualAudioId ?: -1
+      } else {
+        -1
+      }
+
+    // Same carry-over rule for subtitles: a manual record is written only from an explicit
+    // in-session pick. Without one, the stored record is carried over as-is: this save's
+    // sid pair is an automatic result and must neither replace the user's pick nor clear it.
+    val hasManualSubtitleSelection =
+      snapshot.sessionManualSid != null || oldState?.hasManualSubtitleSelection == true
+    val manualSid =
+      if (hasManualSubtitleSelection) {
+        snapshot.sessionManualSid ?: oldState?.manualSid ?: -1
+      } else {
+        -1
+      }
+    val manualSecondarySid =
+      if (hasManualSubtitleSelection) {
+        snapshot.sessionManualSecondarySid ?: oldState?.manualSecondarySid ?: -1
       } else {
         -1
       }
@@ -92,6 +125,9 @@ internal object PlaybackStatePersistence {
       externalSubtitles = snapshot.externalSubtitles,
       hasManualAudioSelection = hasManualAudioSelection,
       manualAudioId = manualAudioId,
+      hasManualSubtitleSelection = hasManualSubtitleSelection,
+      manualSid = manualSid,
+      manualSecondarySid = manualSecondarySid,
       externalAudio = snapshot.externalAudio.ifBlank { oldState?.externalAudio.orEmpty() },
       hasBeenWatched =
         !snapshot.isAudio &&
@@ -101,6 +137,7 @@ internal object PlaybackStatePersistence {
             lastPosition = lastPosition,
             duration = duration,
             watchedThreshold = watchedThreshold,
+            reachedEnd = snapshot.reachedEnd && !snapshot.isPositionRestorePending,
           ),
     )
   }
@@ -111,6 +148,7 @@ internal object PlaybackStatePersistence {
     duration: Int,
     savePositionOnQuit: Boolean,
     isPositionRestorePending: Boolean = false,
+    reachedEnd: Boolean = false,
   ): Int {
     if (!savePositionOnQuit) {
       return oldState?.lastPosition ?: 0
@@ -118,6 +156,10 @@ internal object PlaybackStatePersistence {
     if (isPositionRestorePending) {
       return oldState?.lastPosition ?: currentPosition.coerceAtLeast(0)
     }
+
+    // EOF validation and the final time-pos can disagree by several seconds. Do not
+    // keep a bookmark in the credits of a file whose end was already accepted.
+    if (reachedEnd) return 0
 
     if (duration <= 0) return currentPosition.takeIf { it > 0 } ?: oldState?.lastPosition ?: 0
 
@@ -130,10 +172,12 @@ internal object PlaybackStatePersistence {
     lastPosition: Int,
     duration: Int,
     watchedThreshold: Int,
+    reachedEnd: Boolean,
   ): Boolean {
     // Watched threshold 0 means "Infinitely": the video is never auto-marked as
     // watched based on progress (only an explicit flag keeps it marked).
     if (watchedThreshold == 0) return oldState?.hasBeenWatched == true
+    if (reachedEnd) return true
 
     val durationSeconds = duration.toFloat()
     if (durationSeconds <= 0f) return oldState?.hasBeenWatched == true

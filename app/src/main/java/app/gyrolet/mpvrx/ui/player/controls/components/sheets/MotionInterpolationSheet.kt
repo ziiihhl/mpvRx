@@ -9,16 +9,16 @@
 
 package app.gyrolet.mpvrx.ui.player.controls.components.sheets
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -35,17 +35,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.gyrolet.mpvrx.BuildConfig
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.domain.motion.MotionAvailability
+import app.gyrolet.mpvrx.domain.motion.MotionEnginePreference
+import app.gyrolet.mpvrx.domain.motion.MotionInterpolation
 import app.gyrolet.mpvrx.domain.motion.MotionState
 import app.gyrolet.mpvrx.domain.motion.MotionTargetMode
 import app.gyrolet.mpvrx.preferences.DecoderPreferences
 import app.gyrolet.mpvrx.presentation.components.PlayerSheet
-import app.gyrolet.mpvrx.ui.components.IconSwitch
 import app.gyrolet.mpvrx.ui.icons.AppIcon
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
@@ -122,19 +124,34 @@ fun MotionInterpolationSheet(
       }
 
       if (optionsEnabled) {
+        if (MotionInterpolation.supportsBothEngines) {
+          SectionLabel(stringResource(R.string.motion_engine_title))
+          PlayerConnectedGrid(
+            count = 2,
+            maxColumns = 2,
+            modifier = Modifier.padding(horizontal = MaterialTheme.spacing.medium),
+          ) { index, shape ->
+            val engine = if (index == 0) MotionEnginePreference.FONGMI else MotionEnginePreference.UPSTREAM
+            PlayerConnectedOption(
+              shape = shape,
+              selected = state.engine == engine,
+              onClick = { preferences.motionEngine.set(engine) },
+              label = { Text(stringResource(if (index == 0) R.string.motion_engine_fongmi else R.string.motion_engine_upstream)) },
+            )
+          }
+        }
+
         Divider()
 
         SectionLabel(stringResource(R.string.motion_target_title))
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = MaterialTheme.spacing.medium),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          listOf(
+        val tiles = listOf(
             FpsTile(60, Icons.RoundedFilled.Fps60),
             FpsTile(30, Icons.RoundedFilled.Fps30),
             FpsTile(null, Icons.RoundedFilled.FpsAuto),
             FpsTile(24, Icons.RoundedFilled.Fps24),
-          ).forEach { tile ->
+          )
+        PlayerConnectedGrid(count = tiles.size, minCellWidth = 76.dp, modifier = Modifier.padding(horizontal = MaterialTheme.spacing.medium)) { index, shape ->
+            val tile = tiles[index]
             val selected =
               if (tile.fps == null) {
                 config.mode == MotionTargetMode.AUTO
@@ -157,9 +174,9 @@ fun MotionInterpolationSheet(
                   controller.selectTarget(MotionTargetMode.FIXED, tile.fps)
                 }
               },
-              modifier = Modifier.weight(1f),
+              shape = shape,
+              modifier = Modifier.fillMaxWidth().fillMaxHeight(),
             )
-          }
         }
 
         Text(
@@ -191,7 +208,6 @@ private fun MasterSwitch(
   live: MotionLive,
   onCheckedChange: (Boolean) -> Unit,
 ) {
-  val shape = MaterialTheme.shapes.large
   // Switching off is always allowed; switching on waits for the hard requirements.
   val toggleEnabled = checked || !availability.blocksEnabling
   val unknown = stringResource(R.string.motion_rate_unknown)
@@ -209,50 +225,13 @@ private fun MasterSwitch(
           live.displayFps?.let(::formatFps) ?: unknown,
         )
     }
-  Row(
-    modifier =
-      Modifier
-        .fillMaxWidth()
-        .padding(horizontal = MaterialTheme.spacing.medium)
-        .heightIn(min = 56.dp)
-        .tvFocusHighlight(shape, enabled = toggleEnabled, focusedScale = 1.01f)
-        .animatedPlayerSheetBackground(running, shape)
-        .toggleable(value = checked, enabled = toggleEnabled, role = Role.Switch, onValueChange = onCheckedChange)
-        .padding(horizontal = 12.dp, vertical = 10.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(12.dp),
-  ) {
-    Icon(
-      imageVector = Icons.RoundedFilled.MotionInterpolation,
-      contentDescription = null,
-      tint =
-        if (running && liveState == MotionState.ACTIVE) {
-          MaterialTheme.colorScheme.primary
-        } else {
-          MaterialTheme.colorScheme.onSurfaceVariant
-        },
-      modifier = Modifier.size(28.dp),
-    )
-    Column(Modifier.weight(1f)) {
-      Text(
-        stringResource(R.string.motion_title),
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.SemiBold,
-      )
-      Text(
-        status,
-        style = MaterialTheme.typography.bodySmall,
-        color =
-          when {
-            running && (liveState == MotionState.ERROR || liveState == MotionState.UNSUPPORTED) ->
-              MaterialTheme.colorScheme.error
-            running -> MaterialTheme.colorScheme.primary
-            else -> MaterialTheme.colorScheme.onSurfaceVariant
-          },
-      )
-    }
-    IconSwitch(checked = checked, onCheckedChange = null, enabled = toggleEnabled)
-  }
+  PlaybackSwitchRow(
+    label = stringResource(R.string.motion_title),
+    checked = checked,
+    enabled = toggleEnabled,
+    summary = status,
+    onChange = onCheckedChange,
+  )
 }
 
 @Composable
@@ -277,7 +256,15 @@ private fun BarrierCard(
       }
       if (availability == MotionAvailability.NEEDS_RENDERER) {
         FilledTonalButton(onClick = onEnableRenderer, modifier = Modifier.align(Alignment.End)) {
-          Text(stringResource(R.string.motion_use_gpu_next_vulkan))
+          Text(
+            stringResource(
+              if (BuildConfig.MPV_SUPPORTS_VULKAN) {
+                R.string.motion_use_gpu_next_vulkan
+              } else {
+                R.string.motion_use_gpu_next
+              }
+            )
+          )
         }
       }
     }
@@ -291,15 +278,15 @@ private fun FpsTileButton(
   selected: Boolean,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
+  shape: Shape,
 ) {
-  val shape = MaterialTheme.shapes.large
   Column(
     modifier =
       modifier
         .heightIn(min = 76.dp)
         .tvFocusHighlight(shape, focusedScale = 1.03f)
         .animatedPlayerSheetBackground(selected, shape)
-        .clickable(role = Role.RadioButton, onClick = onClick)
+        .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
         .padding(vertical = 10.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
@@ -307,13 +294,13 @@ private fun FpsTileButton(
     Icon(
       imageVector = icon,
       contentDescription = null,
-      tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+      tint = trackInk(selected),
       modifier = Modifier.size(30.dp),
     )
     Text(
       label,
       style = MaterialTheme.typography.labelMedium,
-      color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+      color = if (selected) trackInk(true) else MaterialTheme.colorScheme.onSurfaceVariant,
       maxLines = 1,
     )
   }

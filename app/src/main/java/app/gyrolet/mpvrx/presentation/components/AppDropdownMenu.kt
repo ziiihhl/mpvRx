@@ -14,9 +14,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -27,6 +30,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
+import app.gyrolet.mpvrx.ui.components.rememberPopupBlur
 import app.gyrolet.mpvrx.ui.theme.AppConnectedControlShapeTokens
 import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
 import app.gyrolet.mpvrx.ui.theme.animatedConnectedContainerColor
@@ -48,19 +52,31 @@ fun AppDropdownMenu(
   border: BorderStroke? = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
   content: @Composable ColumnScope.() -> Unit,
 ) {
+  val popupBlur = rememberPopupBlur(containerColor, shape, enabled = expanded)
+  val popupContentColor = popupBlur?.contentColor ?: contentColorFor(containerColor)
   androidx.compose.material3.DropdownMenu(
     expanded = expanded,
     onDismissRequest = onDismissRequest,
-    modifier = modifier.heightIn(max = AppComboBoxDefaults.MenuMaxHeight).widthIn(min = 200.dp, max = 320.dp),
+    modifier =
+      modifier
+        .heightIn(max = AppComboBoxDefaults.MenuMaxHeight)
+        .widthIn(min = 200.dp, max = 320.dp)
+        .then(popupBlur?.modifier ?: Modifier),
     offset = offset,
     scrollState = scrollState,
     properties = properties,
     shape = shape,
-    containerColor = containerColor,
-    tonalElevation = tonalElevation,
-    shadowElevation = shadowElevation,
+    containerColor = popupBlur?.surfaceColor ?: containerColor,
+    tonalElevation = if (popupBlur != null) 0.dp else tonalElevation,
+    shadowElevation = if (popupBlur != null) 0.dp else shadowElevation,
     border = border,
-    content = content,
+    content = {
+      CompositionLocalProvider(
+        LocalContentColor provides popupContentColor,
+      ) {
+        content()
+      }
+    },
   )
 }
 

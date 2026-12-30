@@ -11,19 +11,19 @@ package app.gyrolet.mpvrx.ui.player
 
 import android.content.Context
 import android.hardware.display.DisplayManager
+import android.os.Build
 import android.view.Display
 import androidx.annotation.StringRes
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.domain.hdr.HdrToysProfile
-import app.gyrolet.mpvrx.preferences.MpvConfigOverridePolicy
 
 /**
  * Available HDR screen output modes.
  *
  * Every mode below owns the mpv HDR/color-output state needed by its pipeline. Linear HDR requires
- * inverse tone mapping and clipping; the other modes restore automatic tone mapping.
+ * inverse tone mapping with the saved algorithm. Other modes use their own tone mapping.
  *
- * - [OFF]                — restore mpv's normal automatic SDR/HDR handling.
+ * - [OFF]                — leave native profile/config options alone.
  * - [LINEAR_PASSTHROUGH] — hdr-toys pipeline that sends PQ HDR to an HDR display.
  * - [BT_2100_PQ]         — HDR10 hdr-toys pipeline.
  * - [BT_2100_HLG]        — HLG hdr-toys pipeline.
@@ -81,6 +81,16 @@ enum class HdrScreenMode(
 }
 
 internal fun HdrScreenMode.isSupportedBy(
+  videoOutput: String,
+  gpuApi: String,
+): Boolean =
+  when {
+    this == HdrScreenMode.OFF -> true
+    blocksHdrScreenOutput(Build.MANUFACTURER, Build.MODEL, gpuApi) -> false
+    else -> isSupportedByRenderer(videoOutput, gpuApi)
+  }
+
+private fun HdrScreenMode.isSupportedByRenderer(
   videoOutput: String,
   gpuApi: String,
 ): Boolean =
@@ -150,17 +160,19 @@ internal fun hdrScreenOutputSettings(
   mode: HdrScreenMode,
   displayPeakNits: Int = HDR_TOYS_MAX_REFERENCE_WHITE_NITS,
   boostSdrToHdr: Boolean = false,
+  algorithm: LinearToneMap = LinearToneMap.Clip,
 ): List<Pair<String, String>> {
   val settings =
     when (mode) {
-      HdrScreenMode.OFF -> offSettings()
-      HdrScreenMode.LINEAR -> linearHdrSettings()
+      HdrScreenMode.OFF -> emptyList()
+      HdrScreenMode.LINEAR -> linearHdrSettings(algorithm)
       else -> hdrToysSettings(checkNotNull(mode.hdrToysProfile), displayPeakNits)
     }
 
-  // Defensive invariant for future modes: never allow a partial color-state profile to ship.
-  check(settings.map { it.first }.toSet() == HDR_OWNED_PROPERTIES.toSet()) {
-    "Incomplete HDR output settings for $mode"
+  if (mode != HdrScreenMode.OFF) {
+    check(settings.map { it.first }.toSet() == HDR_OWNED_PROPERTIES.toSet()) {
+      "Incomplete HDR output settings for $mode"
+    }
   }
   return settings
 }
@@ -190,18 +202,6 @@ private fun commonSettings(
     "glsl-shader-opts" to shaderOptions,
   )
 
-private fun offSettings(): List<Pair<String, String>> =
-  commonSettings(
-    targetColorspaceHint = "auto",
-    targetColorspaceHintMode = "target",
-    targetPrim = "auto",
-    targetTrc = "auto",
-    targetPeak = "auto",
-    inverseToneMapping = "no",
-    hdrComputePeak = "auto",
-    shaderOptions = "",
-  )
-
 private fun hdrToysSettings(
   profile: HdrToysProfile,
   displayPeakNits: Int,
@@ -220,7 +220,7 @@ private fun hdrToysSettings(
     shaderOptions = profile.shaderOptionsValue(displayPeakNits),
   )
 
-private fun linearHdrSettings(): List<Pair<String, String>> =
+private fun linearHdrSettings(algorithm: LinearToneMap): List<Pair<String, String>> =
   commonSettings(
     // Preserve the existing mpv-native HDR rendering policy, but reset every target value that a
     // previous hdr-toys mode may have overridden. Without these resets Linear HDR depends on
@@ -233,47 +233,96 @@ private fun linearHdrSettings(): List<Pair<String, String>> =
     inverseToneMapping = "yes",
     hdrComputePeak = "yes",
     shaderOptions = "",
-    toneMapping = "clip",
+    toneMapping = algorithm.option,
   )
 
-/** Apply HDR settings as mpv init-time options (before playback starts). */
-fun applyHdrScreenOutputOptions(
+internal enum class LinearToneMap(val option: String) {
+  Clip("clip"),
+  Auto("auto"),
+  Spline("spline"),
+  Bt2390("bt.2390"),
+  Bt2446a("bt.2446a"),
+  Reinhard("reinhard"),
+  Mobius("mobius"),
+  Hable("hable"),
+  Gamma("gamma"),
+  Linear("linear"),
+}
+
+internal data class HdrPreview(
+  val peakNits: Int? = null,
+  val algorithm: LinearToneMap = LinearToneMap.Clip,
+)
+
+/**
+ * Apply HDR settings after mpv has loaded its native profile and config. The shared core
+ * remembers only options actually changed by the HDR controller, restoring them when released.
+ * This keeps OFF a no-op during ordinary playback and keeps explicit mode transitions reversible.
+ */
+internal fun applyHdrScreenOutputProperties(
   mode: HdrScreenMode,
   displayPeakNits: Int,
   boostSdrToHdr: Boolean = false,
+  preview: HdrPreview = HdrPreview(),
 ) {
-  hdrScreenOutputSettings(mode, displayPeakNits, boostSdrToHdr).forEach { (property, value) ->
-    PlaybackSession.setOptionString(property, value)
-  }
+  val requestedOptions =
+    hdrScreenOutputSettings(mode, displayPeakNits, boostSdrToHdr, preview.algorithm)
+      .map { (property, value) ->
+        property to when {
+          property == "target-peak" && preview.peakNits != null ->
+            preview.peakNits.coerceIn(100, 1000).toString()
+          else -> value
+        }
+      }
+  PlaybackSession.applyHdrOutputOptions(requestedOptions)
 }
 
 /**
- * Apply HDR settings during active playback.
- *
- * The settings list is complete for every mode, so transitions between any two modes are
- * idempotent and independent of their previous state. gpu-next marks these options UPDATE_VIDEO,
- * therefore property writes trigger the renderer to rebuild its video output state.
+ * Tracks temporary HDR option changes for one native core. Capture each option before its first
+ * actual change, after the selected profile, mpv.conf and any user settings have taken effect.
+ * Release only options this controller changed; OFF with nothing to release performs no reads
+ * or writes. Call under the playback native lock.
  */
-fun applyHdrScreenOutputProperties(
-  mode: HdrScreenMode,
-  displayPeakNits: Int,
-  boostSdrToHdr: Boolean = false,
-) {
-  val changedOptions =
-    hdrScreenOutputSettings(mode, displayPeakNits, boostSdrToHdr)
-      .filter { (property, value) ->
-        !MpvConfigOverridePolicy.isOwnedByMpvConf(property) &&
-          PlaybackSession.getPropertyString(property) != value
-      }
-  if (changedOptions.isEmpty()) return
+internal class HdrOutputOptionState {
+  private val originals = linkedMapOf<String, String>()
 
-  // All HDR options are documented mpv properties. A single load-config-file command keeps
-  // the color profile changes together instead of repeatedly crossing JNI and triggering VO
-  // reconfiguration between unrelated intermediate HDR/SDR configurations.
-  val config =
-    changedOptions.joinToString("\n") { (property, value) ->
-      require(value.none { it == '\n' || it == '\r' || it == '\u0000' })
-      "$property=%${value.toByteArray(Charsets.UTF_8).size}%$value"
+  fun reset() {
+    originals.clear()
+  }
+
+  fun apply(
+    requested: List<Pair<String, String>>,
+    isOwned: (String) -> Boolean,
+    read: (String) -> String?,
+    write: (List<Pair<String, String>>) -> Unit,
+  ) {
+    val wanted = requested.toMap().filterKeys { !isOwned(it) }
+    // A config-owned option is never restored or overwritten by the app.
+    originals.keys.removeAll { isOwned(it) }
+    if (wanted.isEmpty() && originals.isEmpty()) return
+
+    val releasing = originals.keys.filter { it !in wanted }
+    val changes = linkedMapOf<String, String>()
+
+    for (name in releasing) {
+      val previous = originals.getValue(name)
+      val current = read(name) ?: continue
+      if (current != previous) changes[name] = previous
     }
-  PlaybackSession.command("load-config-file", "memory://$config")
+    for ((name, value) in wanted) {
+      val current = read(name) ?: continue
+      if (current != value) {
+        // Retain the original even if the write throws or the renderer rejects it.
+        originals.putIfAbsent(name, current)
+        changes[name] = value
+      }
+    }
+    if (changes.isNotEmpty()) write(changes.toList())
+
+    // A native option may be temporarily unavailable or a write may be rejected. Do not lose
+    // the saved value until we can verify it has actually been restored.
+    for (name in releasing) {
+      if (read(name) == originals[name]) originals.remove(name)
+    }
+  }
 }

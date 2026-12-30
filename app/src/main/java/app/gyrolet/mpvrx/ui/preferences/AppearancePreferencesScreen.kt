@@ -227,7 +227,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
           modifier =
             Modifier
               .fillMaxSize()
-              .padding(padding)
+              .settingsScaffoldPadding(padding)
               .then(settingsHighlight),
         ) {
           item {
@@ -248,7 +248,10 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                     .fillMaxWidth()
                     .settingsSearchTarget(R.string.pref_appearance_category_theme)
                     .clickable { isThemeSectionExpanded = !isThemeSectionExpanded }
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                    .padding(
+                      horizontal = SettingsLayout.horizontalMargin,
+                      vertical = SettingsLayout.rowVerticalPadding,
+                    ),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
               ) {
@@ -264,7 +267,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                   Text(
                     text = "${stringResource(darkMode.titleRes)} · $selectedThemeLabel",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 }
                 Icon(
@@ -355,31 +358,13 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                   )
 
                   PreferenceCard {
-                    DevicePreference(R.string.pref_app_icon_title) {
-                      ExpressivePreferenceItem {
-                        Preference(
-                          modifier = Modifier.settingsSearchTarget(R.string.pref_app_icon_title),
-                          title = { Text(stringResource(R.string.pref_app_icon_title)) },
-                          summary = {
-                            Text(
-                              stringResource(R.string.pref_app_icon_summary),
-                              color = MaterialTheme.colorScheme.outline,
-                            )
-                          },
-                          onClick = { backstack.navigateTo(AppIconPreferencesScreen) },
-                        )
-                      }
-
-                      PreferenceDivider()
-                    }
-
                     ExpressivePreferenceItem {
                       Preference(
                         title = { Text(stringResource(R.string.bg_pref_title)) },
                         summary = {
                           Text(
                             stringResource(backgroundType.labelRes),
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                           )
                         },
                         modifier = Modifier.settingsSearchTarget(R.string.bg_pref_title),
@@ -388,6 +373,24 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                     }
 
                     PreferenceDivider()
+
+                    DevicePreference(R.string.pref_app_icon_title) {
+                      ExpressivePreferenceItem {
+                        Preference(
+                          modifier = Modifier.settingsSearchTarget(R.string.pref_app_icon_title),
+                          title = { Text(stringResource(R.string.pref_app_icon_title)) },
+                          summary = {
+                            Text(
+                              stringResource(R.string.pref_app_icon_summary),
+                              color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                          },
+                          onClick = { backstack.navigateTo(AppIconPreferencesScreen) },
+                        )
+                      }
+
+                      PreferenceDivider()
+                    }
 
                     SwitchPreference(
                       modifier = Modifier.settingsSearchTarget(R.string.pref_appearance_amoled_mode_title),
@@ -414,10 +417,56 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                             stringResource(
                               id = R.string.pref_appearance_amoled_mode_summary,
                             ),
-                          color = MaterialTheme.colorScheme.outline,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                       },
                       enabled = darkMode != DarkMode.Light,
+                    )
+
+                    PreferenceDivider()
+
+                    val enableBounceAnimation by preferences.enableBounceAnimation.collectAsState()
+                    SwitchPreference(
+                      modifier =
+                        Modifier.settingsSearchTarget(
+                          R.string.pref_appearance_enable_bounce_animation_title,
+                        ),
+                      value = enableBounceAnimation,
+                      onValueChange = preferences.enableBounceAnimation::set,
+                      title = {
+                        Text(
+                          text = stringResource(id = R.string.pref_appearance_enable_bounce_animation_title),
+                        )
+                      },
+                      summary = {
+                        Text(
+                          text =
+                            stringResource(
+                              id = R.string.pref_appearance_enable_bounce_animation_summary,
+                            ),
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                      },
+                    )
+
+                    PreferenceDivider()
+
+                    val suggestClipboardLinks by browserPreferences.suggestClipboardLinks.collectAsState()
+                    SwitchPreference(
+                      modifier = Modifier.settingsSearchTarget(R.string.pref_clipboard_links_title),
+                      value = suggestClipboardLinks,
+                      onValueChange = browserPreferences.suggestClipboardLinks::set,
+                      title = {
+                        Text(
+                          text = stringResource(id = R.string.pref_clipboard_links_title),
+                        )
+                      },
+                      summary = {
+                        Text(
+                          text = stringResource(id = R.string.pref_clipboard_links_summary),
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                      },
                     )
 
                     PreferenceDivider()
@@ -437,7 +486,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                         summary = {
                           Text(
                             text = stringResource(R.string.pref_appearance_app_font_summary, activeFontName),
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                           )
                         },
                         onClick = { isAppFontSheetOpen = true },
@@ -464,7 +513,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                               R.string.pref_appearance_ui_scale_summary,
                               ((pendingAppUiScale ?: appUiScale) * 100).roundToInt(),
                             ),
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                           )
                         },
                         onSliderValueChange = { pendingAppUiScale = it },
@@ -508,7 +557,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                       stringResource(
                         id = R.string.pref_appearance_show_unplayed_old_video_label_summary,
                       ),
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 },
                 groupIndex = 0,
@@ -539,7 +588,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                             unplayedOldVideoDays,
                           )
                         },
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                   onSliderValueChange = { preferences.unplayedOldVideoDays.set(it.roundToInt()) },
@@ -559,7 +608,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                 summary = {
                   Text(
                     text = stringResource(R.string.pref_appearance_auto_scroll_summary),
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 },
                 groupIndex = 2,
@@ -580,7 +629,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                         R.string.pref_tree_flatten_depth_summary,
                         treeFlattenDepth.displayName,
                       ),
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                 )
@@ -604,7 +653,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                       androidx.compose.ui.res.stringResource(
                         app.gyrolet.mpvrx.R.string.ui_enable_dual_pane_layout_on_tablets_in_folder_view,
                       ),
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 },
                 groupIndex = 4,
@@ -632,7 +681,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                         } else {
                           "Only media files (audio/video) are deleted"
                         },
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                   groupIndex = 5,
@@ -670,7 +719,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                       stringResource(
                         id = R.string.pref_appearance_show_video_thumbnails_summary,
                       ),
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 },
                 groupIndex = 0,
@@ -737,7 +786,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                             ThumbnailGenerator.MediaStore -> R.string.pref_thumbnail_generator_mediastore_summary
                           },
                         ),
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                   enabled = !changingThumbnailGenerator,
@@ -768,7 +817,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                             "${thumbnailMode.displayName} (${thumbnailFramePosition.roundToInt()}%)"
                           else -> thumbnailMode.displayName
                         },
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                   enabled = showVideoThumbnails && thumbnailGenerator != ThumbnailGenerator.MediaStore,
@@ -796,7 +845,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                             id = R.string.pref_appearance_thumbnail_position_summary,
                             thumbnailFramePosition.roundToInt(),
                           ),
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                       )
                     },
                     enabled = showVideoThumbnails,
@@ -820,7 +869,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                       stringResource(
                         id = R.string.pref_gesture_tap_thumbnail_to_select_summary,
                       ),
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 },
                 enabled = showVideoThumbnails,
@@ -847,7 +896,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                       stringResource(
                         id = R.string.pref_appearance_show_network_thumbnails_summary,
                       ),
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 },
                 enabled = showVideoThumbnails,
@@ -871,21 +920,18 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
             val showJellyfinTab by preferences.showJellyfinTab.collectAsState()
             val savedOrder by preferences.bottomNavigationOrder.collectAsState()
             val names = listOf("HOME", "MUSIC", "NETWORK", "JELLYFIN", "PROFILE")
-            val ordered =
-              listOf("HOME") +
-                (savedOrder.filter { it in names } + names)
-                  .distinct()
-                  .filterNot { it == "HOME" }
+            val ordered = (savedOrder.filter { it in names } + names).distinct()
             val tabItems =
               ordered.map { id ->
                 when (id) {
                   "HOME" ->
+                    // Home must stay visible (switch is a no-op for it) but is freely
+                    // reorderable: the first tab in the order is the default/root tab.
                     ReorderableTabItem(
                       id,
                       stringResource(R.string.pref_nav_home_title),
                       stringResource(R.string.pref_nav_home_summary),
                       true,
-                      required = true,
                     )
                   "MUSIC" ->
                     ReorderableTabItem(
@@ -934,12 +980,10 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                     }
                   },
                   onMove = { id, destination ->
-                    if (id != "HOME") {
-                      val current = ordered.toMutableList()
-                      current.remove(id)
-                      current.add(destination.coerceIn(1, current.size), id)
-                      preferences.bottomNavigationOrder.set(current)
-                    }
+                    val current = ordered.toMutableList()
+                    current.remove(id)
+                    current.add(destination.coerceIn(0, current.size), id)
+                    preferences.bottomNavigationOrder.set(current)
                   },
                 )
               }
@@ -966,7 +1010,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                   summary = {
                     Text(
                       text = stringResource(R.string.pref_quick_play_fab_summary),
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                   groupIndex = 0,
@@ -982,7 +1026,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                   summary = {
                     Text(
                       text = stringResource(R.string.pref_quick_play_fab_direct_summary),
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                   groupIndex = 1,
@@ -997,7 +1041,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                   summary = {
                     Text(
                       stringResource(R.string.navbar_glow_summary),
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                   groupIndex = 2,
@@ -1021,7 +1065,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                   summary = {
                     Text(
                       stringResource(R.string.legacy_navigation_bar_summary),
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                   groupIndex = 3,
@@ -1036,7 +1080,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                   summary = {
                     Text(
                       stringResource(R.string.progressive_navigation_blur_summary),
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                   groupIndex = 4,
@@ -1052,7 +1096,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                   summary = {
                     Text(
                       stringResource(R.string.connected_mini_player_navigation_summary),
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                   groupIndex = 5,
@@ -1080,7 +1124,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                   summary = {
                     Text(
                       stringResource(R.string.pref_tv_double_back_exit_summary),
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                   groupIndex = 0,
@@ -1112,7 +1156,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                   summary = {
                     Text(
                       controlsAnimStyle.displayName,
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                 )
@@ -1130,7 +1174,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                   summary = {
                     Text(
                       videoOpenAnim.displayName,
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                 )
@@ -1148,7 +1192,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                   summary = {
                     Text(
                       backStyle.displayName,
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                 )
@@ -1175,7 +1219,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                         animSpeed < 1.6f -> stringResource(R.string.pref_anim_speed_slow, animSpeed)
                         else -> stringResource(R.string.pref_anim_speed_very_slow, animSpeed)
                       }
-                    Text(label, color = MaterialTheme.colorScheme.outline)
+                    Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
                   },
                   onSliderValueChange = { playerPreferences.animationSpeed.set(it) },
                   sliderValue = animSpeed,

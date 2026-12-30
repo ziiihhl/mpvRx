@@ -43,12 +43,7 @@ enum class MpvConfigOverride(
         "hwdec-codecs",
         "vd-lavc-dr",
         "vd-lavc-film-grain",
-      ) +
-        if (app.gyrolet.mpvrx.BuildConfig.MPV_SUPPORTS_FONGMI_EXTENSIONS) {
-          setOf("android-vulkan-aimagereader-backend")
-        } else {
-          emptySet()
-        },
+      ),
   ),
   HDR_AND_SHADERS(
     preferenceKey = "hdr_and_shaders",
@@ -74,7 +69,7 @@ enum class MpvConfigOverride(
       ) +
         // Only FongMi's mpv can send Dolby Vision straight to MediaCodec.
         if (app.gyrolet.mpvrx.BuildConfig.MPV_SUPPORTS_DOLBY_VISION_DIRECT) {
-          setOf("android-dolby-vision-output", "demuxer-dovi-profile7")
+          MpvConfigControlledFeatures.DOLBY_VISION
         } else {
           emptySet()
         },
@@ -106,6 +101,11 @@ enum class MpvConfigOverride(
         "video-pan-y",
         "video-aspect-override",
         "video-crop",
+        "keepaspect",
+        "video-unscaled",
+        "video-align-x",
+        "video-align-y",
+        "video-rotate",
         "panscan",
       ),
   ),
@@ -164,11 +164,15 @@ enum class MpvConfigOverride(
         "sub-shadow-offset",
         "sub-back-radius",
         "sub-scale",
+        "sub-scale-with-window",
+        "sub-use-margins",
         "sub-pos",
         "sub-margin-x",
         "sub-ass-override",
         "sub-ass-justify",
         "sub-vsfilter-bidi-compat",
+        "sub-filter-sdh",
+        "sub-filter-sdh-harder",
         "secondary-sub-delay",
         "secondary-sub-scale",
         "secondary-sub-pos",
@@ -197,9 +201,13 @@ enum class MpvConfigOverride(
         add("hr-seek-framedrop")
         add("video-sync")
         add("framedrop")
-        // Only FongMi's mpv has the motion core; display sync for it needs the refresh rate.
+        // Motion frame generation (either backend); display sync for it needs the refresh rate.
         if (app.gyrolet.mpvrx.BuildConfig.MPV_SUPPORTS_MOTION_INTERPOLATION) {
           add("motion-interpolation")
+          add("display-fps-override")
+        }
+        if (app.gyrolet.mpvrx.BuildConfig.MPV_SUPPORTS_UPSTREAM_MOTION_INTERPOLATION) {
+          add("interpolation")
           add("display-fps-override")
         }
       },
@@ -254,6 +262,8 @@ enum class MpvConfigOverride(
 }
 
 object MpvConfigControlledFeatures {
+  val DOLBY_VISION = setOf("android-dolby-vision-output", "demuxer-dovi-profile7", "android-dovi-fel")
+
   val HDR_OUTPUT =
     setOf(
       "gpu-api",
@@ -309,6 +319,10 @@ object MpvConfigControlledFeatures {
   val VIDEO_ZOOM = setOf("video-zoom")
 
   val VIDEO_ASPECT = setOf("video-aspect-override", "panscan")
+  val DYNAMIC_CROP = VIDEO_ASPECT + setOf(
+    "video-zoom", "video-scale-x", "video-scale-y", "video-pan-x", "video-pan-y", "video-crop", "video-rotate",
+    "keepaspect", "video-unscaled", "video-align-x", "video-align-y",
+  )
 
   val HARDWARE_DECODER = setOf("hwdec", "gpu-api", "gpu-context")
 }

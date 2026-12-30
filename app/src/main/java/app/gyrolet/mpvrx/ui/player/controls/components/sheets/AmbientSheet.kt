@@ -32,7 +32,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,7 +49,6 @@ import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.presentation.components.PlayerSheet
 import app.gyrolet.mpvrx.presentation.components.SliderItem
-import app.gyrolet.mpvrx.ui.components.themedSegmentedButtonColors
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.AmbientShaderPresets
 import app.gyrolet.mpvrx.ui.player.AmbientStyle
@@ -59,7 +57,10 @@ import app.gyrolet.mpvrx.ui.player.PlayerViewModel
 import app.gyrolet.mpvrx.ui.player.components.expressive.SectionHeader
 import app.gyrolet.mpvrx.ui.player.matchesFxPreset
 import app.gyrolet.mpvrx.ui.player.matchesGlowPreset
+import app.gyrolet.mpvrx.ui.theme.AppConnectedControlShapeTokens
 import app.gyrolet.mpvrx.ui.theme.AppMotion
+import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
+import app.gyrolet.mpvrx.ui.theme.connectedShape
 import app.gyrolet.mpvrx.ui.theme.spacing
 import app.gyrolet.mpvrx.ui.icons.Icon as AppSymbolIcon
 
@@ -335,13 +336,13 @@ fun AmbientSheet(
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 8.dp),
       ) {
-        SingleChoiceSegmentedButtonRow {
+        SingleChoiceSegmentedButtonRow(space = -AppConnectedControlShapeTokens.spacing) {
           AmbientStyle.entries.forEachIndexed { index, style ->
             SegmentedButton(
               selected = ambientStyle == style,
               onClick = { viewModel.setAmbientStyle(style) },
-              shape = SegmentedButtonDefaults.itemShape(index, AmbientStyle.entries.size),
-              colors = themedSegmentedButtonColors(),
+              shape = connectedShape(index, AmbientStyle.entries.size, ConnectedLayout.Horizontal, tokens = AppConnectedControlShapeTokens),
+              colors = playbackSegmentColors(),
             ) {
               Text(text = stringResource(style.titleRes))
             }

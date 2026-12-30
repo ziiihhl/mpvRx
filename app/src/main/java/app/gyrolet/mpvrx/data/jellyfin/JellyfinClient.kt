@@ -43,8 +43,8 @@ import java.io.IOException
 import java.util.UUID
 
 class JellyfinClient(
-  private val httpClient: OkHttpClient,
-  private val json: Json,
+  internal val httpClient: OkHttpClient,
+  internal val json: Json,
 ) {
   companion object {
     const val TICKS_PER_SECOND = 10_000_000L
@@ -299,6 +299,12 @@ class JellyfinClient(
                   )?.jsonPrimitive
                   ?.content
                   ?.takeIf { it.isNotBlank() }
+              val isAdmin =
+                userObj["Policy"]
+                  ?.jsonObject
+                  ?.get("IsAdministrator")
+                  ?.jsonPrimitive
+                  ?.booleanOrNull ?: false
 
               JellyfinUser(
                 id = userId,
@@ -307,6 +313,7 @@ class JellyfinClient(
                 audioLanguage = audioLang,
                 subtitleLanguage = subLang,
                 normalizedServerUrl = candidate,
+                isAdministrator = isAdmin,
               )
             }
           return@withContext Result.success(result)

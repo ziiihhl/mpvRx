@@ -22,6 +22,7 @@ import app.gyrolet.mpvrx.ui.player.PlaybackItem
 import app.gyrolet.mpvrx.ui.player.PlaybackPhase
 import app.gyrolet.mpvrx.ui.player.PlaybackSession
 import app.gyrolet.mpvrx.ui.player.TrackNode
+import app.gyrolet.mpvrx.ui.player.dolbyVisionRouteLabel
 import app.gyrolet.mpvrx.ui.player.reportedVideoBitDepth
 import app.gyrolet.mpvrx.ui.player.resolveAudioFormatInfo
 import app.gyrolet.mpvrx.ui.player.selectedVideoRangeBadges
@@ -87,6 +88,7 @@ internal fun PlaybackMediaInfoSheet(onDismissRequest: () -> Unit) {
     val report = fileReport ?: snapshot?.data
 
     PlayerSheet(
+      overlayCloseButton = false,
       onDismissRequest = onDismissRequest,
       title = title,
       actions = {
@@ -186,7 +188,16 @@ private fun PlaybackSession.PropertyReader.playbackDetails(
     if (currentVideoId != null &&
       tracks.any { it.id.toLong() == currentVideoId && it.isVideo && !it.isAlbumArtwork }
     ) {
-      selectedVideoRangeBadges(selectedVideo, decodedVideo, reportedVideo, bitDepth).joinToString(" / ") { it.label }
+      val badges =
+        selectedVideoRangeBadges(selectedVideo, decodedVideo, reportedVideo, bitDepth)
+          .joinToString(" / ") { it.label }
+      // The route stats.lua prints adds what the badge cannot: Profile 7 conversions,
+      // the active FEL reconstruction, and native MediaCodec output.
+      val route =
+        dolbyVisionRouteLabel(selectedVideo)?.takeIf { route ->
+          "→" in route || "FEL" in route || "Native" in route
+        }
+      listOfNotNull(badges.takeIf(String::isNotBlank), route).distinct().joinToString(" / ")
     } else {
       ""
     }
@@ -235,11 +246,11 @@ private fun PlaybackSession.PropertyReader.playbackDetails(
             formatInfo = track.codecDesc.orEmpty(),
             formatProfile = track.codecProfile.orEmpty(),
             channels =
-              (track.demuxChannelCount ?: if (selected) decodedAudio["channel-count"]?.asInt() else null)
+              (track.effectiveChannelCount ?: if (selected) decodedAudio["channel-count"]?.asInt() else null)
                 ?.toString()
                 .orEmpty(),
             channelLayout =
-              (track.demuxChannels ?: if (selected) decodedAudio["channels"]?.asString() else null)
+              track.channelLayoutLabel(if (selected) decodedAudio["channels"]?.asString() else null)
                 .orEmpty(),
             samplingRate = track.demuxSampleRate?.let { "$it Hz" }.orEmpty(),
             bitRate = track.effectiveBitrate.bitRateLabel(),

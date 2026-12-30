@@ -9,6 +9,7 @@
 
 package app.gyrolet.mpvrx.ui.player
 
+import app.gyrolet.mpvrx.preferences.MpvConfigOverridePolicy
 import app.gyrolet.mpvrx.preferences.PlayerPreferences
 import app.gyrolet.mpvrx.preferences.SubtitlesPreferences
 import org.koin.core.context.GlobalContext
@@ -29,23 +30,25 @@ fun getSubtitleGestureRegion(
   renderInVideoFrame: Boolean,
   includeWhenTextEmpty: Boolean = false,
 ): SubtitleGestureRegion? {
-  val trackId = getTrackSelectionId(target.selectionProperty)
-  if (trackId <= 0 || PlaybackSession.getPropertyBoolean("${target.prefix}-visibility") == false) return null
+  // Touch path: cache-only reads, never synchronous native property calls (#1134). GestureHandler
+  // registers these properties so the observer-fed cache is populated before any touch arrives.
+  val trackId = getCachedTrackSelectionId(target.selectionProperty)
+  if (trackId <= 0 || PlaybackSession.getCachedPropertyBoolean("${target.prefix}-visibility") == false) return null
   val secondary = target == SubtitleGestureTarget.Secondary
   val position =
-    PlaybackSession.getPropertyFloat("${target.prefix}-pos")
+    PlaybackSession.getCachedPropertyFloat("${target.prefix}-pos")
       ?: (if (secondary) subtitlesPreferences.secondarySubPos.get() else subtitlesPreferences.subPos.get()).toFloat()
   val scale =
-    PlaybackSession.getPropertyFloat("${target.prefix}-scale")
+    PlaybackSession.getCachedPropertyFloat("${target.prefix}-scale")
       ?: if (secondary) subtitlesPreferences.secondarySubScale.get() else subtitlesPreferences.subScale.get()
-  val aspect = PlaybackSession.getPropertyDouble("video-params/aspect")?.toFloat() ?: 0f
+  val aspect = PlaybackSession.getCachedPropertyDouble("video-params/aspect")?.toFloat() ?: 0f
   val videoHeight = if (aspect > 0f) minOf(screenHeight, screenWidth / aspect) else screenHeight
   val renderHeight = if (renderInVideoFrame) videoHeight else screenHeight
   val renderTop = if (renderInVideoFrame) (screenHeight - renderHeight) / 2f else 0f
   val fontReferenceHeight =
     when {
-      PlaybackSession.getPropertyString("sub-scale-by-window") == "no" -> 720f
-      PlaybackSession.getPropertyString("sub-scale-with-window") == "no" -> videoHeight
+      PlaybackSession.getCachedPropertyString("sub-scale-by-window") == "no" -> 720f
+      PlaybackSession.getCachedPropertyString("sub-scale-with-window") == "no" -> videoHeight
       else -> screenHeight
     }
   return estimateSubtitleGestureRegion(
@@ -54,7 +57,7 @@ fun getSubtitleGestureRegion(
     // Center holds need position geometry even between subtitle lines. This placeholder is
     // only used for geometry; it is never rendered or included in subtitle hit testing.
     text =
-      PlaybackSession.getPropertyString("${target.prefix}-text").orEmpty().let {
+      PlaybackSession.getCachedPropertyString("${target.prefix}-text").orEmpty().let {
         if (includeWhenTextEmpty && it.isBlank()) "M" else it
       },
     // Center drags must also recover a subtitle positioned beyond the visible frame.
@@ -64,9 +67,9 @@ fun getSubtitleGestureRegion(
     screenHeight = screenHeight,
     renderTop = renderTop,
     renderHeight = renderHeight,
-    fontSize = (PlaybackSession.getPropertyInt("sub-font-size") ?: subtitlesPreferences.fontSize.get()).toFloat(),
-    marginX = (PlaybackSession.getPropertyInt("sub-margin-x") ?: 19).toFloat(),
-    marginY = (PlaybackSession.getPropertyInt("sub-margin-y") ?: 34).toFloat(),
+    fontSize = (PlaybackSession.getCachedPropertyInt("sub-font-size") ?: subtitlesPreferences.fontSize.get()).toFloat(),
+    marginX = (PlaybackSession.getCachedPropertyInt("sub-margin-x") ?: 19).toFloat(),
+    marginY = (PlaybackSession.getCachedPropertyInt("sub-margin-y") ?: 34).toFloat(),
     fontReferenceHeight = fontReferenceHeight,
   )?.let { estimatedRegion ->
     val region = if (includeWhenTextEmpty) estimatedRegion.copy(position = position) else estimatedRegion
@@ -82,6 +85,9 @@ fun getSubtitleGestureRegion(
 }
 
 fun isSecondarySubtitleActive(): Boolean = getTrackSelectionId("secondary-sid") > 0
+
+/** Cache-only variant for touch paths (#1134): never calls native. */
+fun isSecondarySubtitleActiveCached(): Boolean = getCachedTrackSelectionId("secondary-sid") > 0
 
 fun subtitleAssOverrideValue(forceAssOverride: Boolean): String = if (forceAssOverride) "force" else "no"
 
@@ -128,6 +134,28 @@ fun applySubtitleBlendMode() {
 fun applySubtitleScales() {
   PlaybackSession.setPropertyFloat("sub-scale", subtitlesPreferences.subScale.get())
   PlaybackSession.setPropertyFloat("secondary-sub-scale", subtitlesPreferences.secondarySubScale.get())
+}
+
+/**
+ * Applies mpv's built-in SDH/hearing-impaired subtitle cue filter options.
+ * Reloads active subtitle tracks when toggled mid-playback so cached cues update immediately.
+ */
+fun applySubtitleSdhFilter(
+  removeHI: Boolean,
+  reloadSubtitles: Boolean = false,
+) {
+  val value = if (removeHI) "yes" else "no"
+  val sdhChanged =
+    !MpvConfigOverridePolicy.isOwnedByMpvConf("sub-filter-sdh") &&
+      PlaybackSession.getPropertyString("sub-filter-sdh") != value
+  val sdhHarderChanged =
+    !MpvConfigOverridePolicy.isOwnedByMpvConf("sub-filter-sdh-harder") &&
+      PlaybackSession.getPropertyString("sub-filter-sdh-harder") != value
+  PlaybackSession.setPropertyString("sub-filter-sdh", value)
+  PlaybackSession.setPropertyString("sub-filter-sdh-harder", value)
+  if (reloadSubtitles && (sdhChanged || sdhHarderChanged)) {
+    PlaybackSession.command("sub-reload")
+  }
 }
 
 /** Blending into the video would bake subtitle pixels into mpv's own zoom and pan. */

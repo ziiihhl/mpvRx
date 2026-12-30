@@ -3,13 +3,13 @@ package app.gyrolet.mpvrx.ui.player.controls
 
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,6 +40,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -61,8 +62,9 @@ import app.gyrolet.mpvrx.ui.icons.AppIcon
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.liquidglass.liquidGlassActive
-import app.gyrolet.mpvrx.ui.liquidglass.playerGlassContainerColor
-import app.gyrolet.mpvrx.ui.player.controls.components.panels.DraggablePanel
+import app.gyrolet.mpvrx.ui.player.controls.components.panels.PlaybackPanel
+import app.gyrolet.mpvrx.ui.player.controls.components.sheets.playerSheetBorder
+import app.gyrolet.mpvrx.ui.player.controls.components.sheets.playerSheetSelectionColor
 import app.gyrolet.mpvrx.ui.preferences.AudioPreferencesScreen
 import app.gyrolet.mpvrx.ui.preferences.ControlLayoutEditorScreen
 import app.gyrolet.mpvrx.ui.preferences.ControlRegion
@@ -81,6 +83,7 @@ import app.gyrolet.mpvrx.ui.preferences.SubtitlesPreferencesScreen
 import app.gyrolet.mpvrx.ui.preferences.isLivePlayerSetting
 import app.gyrolet.mpvrx.ui.preferences.searchCategoryTitleRes
 import app.gyrolet.mpvrx.ui.preferences.searchTargetKey
+import app.gyrolet.mpvrx.ui.theme.AppConnectedShapeTokens
 import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
 import app.gyrolet.mpvrx.ui.theme.rememberConnectedShape
 import app.gyrolet.mpvrx.ui.utils.LocalBackStack
@@ -184,22 +187,12 @@ internal fun PlayerSettingsPanel(
   }
 
   Box(Modifier.fillMaxSize().imePadding()) {
-    // The exit animation keeps this panel composed; only an active panel may swallow player taps.
-    if (active) {
-      Box(
-        Modifier.fillMaxSize().clickable(
-          interactionSource = remember { MutableInteractionSource() },
-          indication = null,
-          onClick = close,
-        ),
-      )
-    }
     savedContent.SaveableStateProvider("player-settings-panel") {
-      DraggablePanel(
+      PlaybackPanel(
+        onDismissRequest = close,
         modifier = Modifier.semantics { paneTitle = resources.getString(R.string.player_settings_title) },
         scrollContent = false,
-        portraitHeightFraction = if (searchMode || backStack.lastOrNull() != PlayerSettingsHome) 0.94f else 0.80f,
-        maxPanelWidth = 520.dp,
+        maxPanelWidth = 760.dp,
         header = {
           val current = backStack.lastOrNull()
           val title =
@@ -233,7 +226,6 @@ internal fun PlayerSettingsPanel(
             Box(
               Modifier
                 .fillMaxSize()
-                .padding(horizontal = 4.dp)
                 .padding(bottom = 4.dp)
                 .clipToBounds(),
             ) {
@@ -247,10 +239,10 @@ internal fun PlayerSettingsPanel(
                   Modifier.fillMaxSize()
                 },
               ) {
-                ScreenNavDisplay(backStack = backStack, onBack = back) { screen ->
+                ScreenNavDisplay(backStack = backStack, onBack = back, purePeekSlide = true) { screen ->
                   when (screen) {
                     PlayerSettingsHome ->
-                      SettingsPanelHome(categories, query, { query = it }, backStack) {
+                      SettingsPanelHome(categories, "", { query = it }, backStack) {
                         query = ""
                         keyboard?.hide()
                       }
@@ -393,84 +385,139 @@ private fun SettingsPanelHome(
           }
         },
         windowInsets = WindowInsets(0),
-        modifier = Modifier.padding(horizontal = 12.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
       )
     }
-    LazyColumn(
-      modifier = Modifier.weight(1f),
-      contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-      verticalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-      if (query.isNotBlank()) {
-        if (results.isEmpty()) {
-          item {
-            Text(stringResource(R.string.settings_search_no_results), Modifier.padding(12.dp))
+    BoxWithConstraints(Modifier.weight(1f)) {
+      // Wide rail: categories form a two-column grid; favorites/search results below
+      // stay single-column because their title + pin-button rows need the width.
+      val wideCategories = maxWidth >= 560.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+      LazyColumn(
+        state = androidx.compose.runtime.key(query) { androidx.compose.foundation.lazy.rememberLazyListState() },
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(AppConnectedShapeTokens.spacing),
+      ) {
+        if (query.isNotBlank()) {
+          if (results.isEmpty()) {
+            item {
+              Text(stringResource(R.string.settings_search_no_results), Modifier.padding(12.dp))
+            }
           }
-        }
-        itemsIndexed(results, key = { _, item -> item.favoriteKey() }) { index, entry ->
-          SettingsResultRow(
-            entry,
-            index,
-            results.size,
-            entry.favoriteKey() in favorites,
-            onOpen = { navigateToSetting(entry) },
-            onFavorite = {
-              val key = entry.favoriteKey()
-              favoritesPreference.set(if (key in favorites) favorites - key else favorites + key)
-            },
-          )
-        }
-      } else {
-        val pinned = entries.filter { it.favoriteKey() in favorites }
-        if (pinned.isNotEmpty()) {
+          itemsIndexed(results, key = { _, item -> item.favoriteKey() }) { index, entry ->
+            SettingsResultRow(
+              entry,
+              index,
+              results.size,
+              entry.favoriteKey() in favorites,
+              onOpen = { navigateToSetting(entry) },
+              onFavorite = {
+                val key = entry.favoriteKey()
+                favoritesPreference.set(if (key in favorites) favorites - key else favorites + key)
+              },
+            )
+          }
+        } else {
+          val pinned = entries.filter { it.favoriteKey() in favorites }
+          if (pinned.isNotEmpty()) {
+            item {
+              Text(
+                stringResource(R.string.player_settings_favorites),
+                Modifier.padding(8.dp),
+                style = MaterialTheme.typography.labelLarge,
+              )
+            }
+            itemsIndexed(pinned, key = { _, item -> item.favoriteKey() }) { index, entry ->
+              SettingsResultRow(entry, index, pinned.size, true, { navigateToSetting(entry) }, {
+                favoritesPreference.set(favorites - entry.favoriteKey())
+              })
+            }
+          }
           item {
             Text(
-              stringResource(R.string.player_settings_favorites),
+              stringResource(R.string.player_settings_categories),
               Modifier.padding(8.dp),
               style = MaterialTheme.typography.labelLarge,
             )
           }
-          itemsIndexed(pinned, key = { _, item -> item.favoriteKey() }) { index, entry ->
-            SettingsResultRow(entry, index, pinned.size, true, { navigateToSetting(entry) }, {
-              favoritesPreference.set(favorites - entry.favoriteKey())
-            })
-          }
-        }
-        item {
-          Text(
-            stringResource(R.string.player_settings_categories),
-            Modifier.padding(8.dp),
-            style = MaterialTheme.typography.labelLarge,
-          )
-        }
-        itemsIndexed(categories) { index, category ->
-          Surface(
-            onClick = {
-              showScreen(category.screen)
-              onNavigate()
-            },
-            shape = rememberConnectedShape(index, categories.size, ConnectedLayout.Vertical),
-            color = playerGlassContainerColor(MaterialTheme.colorScheme.surfaceContainerHigh),
-          ) {
-            Row(
-              Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-              Icon(category.icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
-              Text(stringResource(category.title), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-              Icon(Icons.RoundedFilled.ChevronRight, null, Modifier.size(20.dp))
+          if (wideCategories) {
+            categories.chunked(2).forEachIndexed { rowIndex, rowCategories ->
+              item(key = "settings_category_row_$rowIndex") {
+                Row(
+                  Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(AppConnectedShapeTokens.spacing),
+                ) {
+                  rowCategories.forEachIndexed { columnIndex, category ->
+                    val index = rowIndex * 2 + columnIndex
+                    Surface(
+                      onClick = {
+                        showScreen(category.screen)
+                        onNavigate()
+                      },
+                      shape =
+                        rememberConnectedShape(
+                          index,
+                          categories.size,
+                          ConnectedLayout.Grid,
+                          columns = 2,
+                        ),
+                      color = playerSheetSelectionColor(false),
+                      border = playerSheetBorder(false),
+                      modifier = Modifier.weight(1f),
+                    ) {
+                      Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                      ) {
+                        Icon(category.icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                        Text(
+                          stringResource(category.title),
+                          Modifier.weight(1f),
+                          style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Icon(Icons.RoundedFilled.ChevronRight, null, Modifier.size(20.dp))
+                      }
+                    }
+                  }
+                  if (rowCategories.size == 1) {
+                    Spacer(Modifier.weight(1f))
+                  }
+                }
+              }
+            }
+          } else {
+            itemsIndexed(categories) { index, category ->
+              Surface(
+                onClick = {
+                  showScreen(category.screen)
+                  onNavigate()
+                },
+                shape = rememberConnectedShape(index, categories.size, ConnectedLayout.Vertical),
+                color = playerSheetSelectionColor(false),
+                border = playerSheetBorder(false),
+              ) {
+                Row(
+                  Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                  Icon(category.icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                  Text(stringResource(category.title), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                  Icon(Icons.RoundedFilled.ChevronRight, null, Modifier.size(20.dp))
+                }
+              }
             }
           }
-        }
-        if (pinned.isEmpty()) {
-          item {
-            Text(
-              stringResource(R.string.player_settings_pin_hint),
-              Modifier.padding(8.dp),
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+          if (pinned.isEmpty()) {
+            item {
+              Text(
+                stringResource(R.string.player_settings_pin_hint),
+                Modifier.padding(8.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
           }
         }
       }
@@ -504,7 +551,8 @@ private fun SettingsResultRow(
   Surface(
     onClick = onOpen,
     shape = rememberConnectedShape(index, count, ConnectedLayout.Vertical),
-    color = playerGlassContainerColor(MaterialTheme.colorScheme.surfaceContainerHigh),
+    color = playerSheetSelectionColor(false),
+    border = playerSheetBorder(false),
   ) {
     Row(
       Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 12.dp, end = 4.dp),

@@ -23,6 +23,7 @@ import app.gyrolet.mpvrx.BuildConfig
 import app.gyrolet.mpvrx.domain.anime4k.Anime4KManager
 import app.gyrolet.mpvrx.domain.hdr.HdrToysManager
 import app.gyrolet.mpvrx.domain.motion.MotionAvailability
+import app.gyrolet.mpvrx.domain.motion.MotionBackend
 import app.gyrolet.mpvrx.domain.motion.MotionConfig
 import app.gyrolet.mpvrx.domain.motion.MotionInterpolation
 import app.gyrolet.mpvrx.preferences.AdvancedPreferences
@@ -84,6 +85,10 @@ class MPVView(
 
   var isExiting = false
   private var lastRequestedFrameRate = Float.NaN
+
+  // Some Android 11 OEM builds ship a framework without Surface.setFrameRate; the resulting
+  // NoSuchMethodError is an Error, not an Exception (#1142). Once seen, stop requesting.
+  private var surfaceFrameRateUnsupported = false
   var forceOpenGlFallback = false
 
   // Android may create the Surface while the core is still initializing on IO. Do not let its
@@ -94,7 +99,7 @@ class MPVView(
   // Vision tracks while the OSD layer is attached.
   private var dolbyVisionDirectOutput =
     DolbyVisionDirect.wantsDirectOutput(
-      decoderPreferences.dolbyVisionDirect.get(),
+      decoderPreferences.dolbyVisionOptions().direct,
       decoderPreferences.mediaCodecEmbed.get(),
     )
   private var surfaceRecovery: Runnable? = null
@@ -128,7 +133,7 @@ class MPVView(
     val mediaCodecEmbed = decoderPreferences.mediaCodecEmbed.get()
     setTextureRendering(
       shouldUseTextureRendering(
-        liquidGlass = appearancePreferences.liquidGlassEnabled.get(),
+        liquidGlass = appearancePreferences.liquidGlassEnabled.get() && appearancePreferences.liquidGlassInVideoPlayer.get(),
         hdrOutput = decoderPreferences.hdrScreenOutput.get(),
         liquidGlassInHdr = appearancePreferences.liquidGlassInHdr.get(),
         mediaCodecEmbed = mediaCodecEmbed,
@@ -200,9 +205,10 @@ class MPVView(
     val scriptsKey = advancedPreferences.userScriptsConfigurationKey()
     // The audio output and passthrough are init options too; a reused core would keep the old ones.
     val audioKey = "${audioPreferences.audioOutput.get().name},${audioPreferences.audioPassthrough.get().name}"
+    val profileKey = if (MpvConfigOverridePolicy.isOwnedByMpvConf("profile")) "conf" else inputs.profile
     val coreConfigurationKey =
       "${requestedBackend.configurationKey}|conf=${MpvConfigOverridePolicy.configurationKey()}" +
-        "|mpv=${mpvConfigCache.configurationKey()}|scripts=$scriptsKey|audio=$audioKey"
+        "|mpv=${mpvConfigCache.configurationKey()}|scripts=$scriptsKey|audio=$audioKey|profile=$profileKey"
     return PlaybackSession.initialize(
       context = context.applicationContext,
       configDir = configDir,
@@ -293,7 +299,6 @@ class MPVView(
   private data class StartupShaderSelection(
     val backend: RenderBackendSelection,
     val requestedHdrMode: HdrScreenMode,
-    val hdrMode: HdrScreenMode,
   )
 
   private var pendingStartupShaders: StartupShaderSelection? = null
@@ -331,6 +336,7 @@ class MPVView(
     val hdrScreenOutputEnabled: Boolean,
     val hdrScreenModePreference: HdrScreenMode,
     val boostSdrToHdr: Boolean,
+    val linearToneMap: LinearToneMap,
     val hardwareDecoderCodecs: List<String>,
     val useYuv420p: Boolean,
     val logLevel: String,
@@ -385,6 +391,7 @@ class MPVView(
       hdrScreenOutputEnabled = decoderPreferences.hdrScreenOutput.get(),
       hdrScreenModePreference = decoderPreferences.hdrScreenMode.get(),
       boostSdrToHdr = decoderPreferences.boostSdrToHdr.get(),
+      linearToneMap = decoderPreferences.linearToneMap.get(),
       hardwareDecoderCodecs = VideoCodecSupportInspector.hardwareDecoderCodecIds(),
       useYuv420p = decoderPreferences.useYUV420P.get(),
       logLevel = if (advancedPreferences.verboseLogging.get()) "v" else "warn",
@@ -399,8 +406,16 @@ class MPVView(
   }
 
   fun getVideoOutAspect(): Double? {
-    // Try to get aspect from video-params/aspect first
-    val rawAspect = PlaybackSession.getPropertyDouble("video-params/aspect")
+    // video-params/aspect includes video-aspect-override (Stretch and custom ratios), so bypass it
+    // whenever an override is active and fall back to the un-overridden stored dimensions.
+    val aspectOverride = PlaybackSession.getPropertyDouble("video-aspect-override")
+    val hasAspectOverride = aspectOverride != null && aspectOverride.isFinite() && aspectOverride > 0.0
+    val rawAspect =
+      if (hasAspectOverride) {
+        null
+      } else {
+        PlaybackSession.getPropertyDouble("video-params/aspect")
+      }
     // Before the first decoded frame video-params is absent and width/height below are the
     // container's unrotated size, so use the container's rotation instead of assuming 0.
     val rotate = PlaybackSession.getPropertyInt("video-params/rotate") ?: rotationBeforeDecode()
@@ -496,14 +511,8 @@ class MPVView(
     PlaybackSession.setOptionString("gpu-context", backend.gpuContext)
 
     val requestedHdrMode = if (inputs.hdrScreenOutputEnabled) inputs.hdrScreenModePreference else HdrScreenMode.OFF
-    val hdrScreenMode = requestedHdrMode.resolveForRenderer(backend.vo, backend.gpuApi)
-    if (!MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.HDR_OUTPUT)) {
-      applyHdrScreenOutputOptions(
-        mode = hdrScreenMode,
-        displayPeakNits = hdrToysDisplayPeakNits(context),
-        boostSdrToHdr = inputs.boostSdrToHdr,
-      )
-    }
+    // Apply app HDR after MPVLib.init(), before the first loadfile. Native mpv.conf and the
+    // selected profile must establish the baseline before any temporary HDR mode changes.
 
     // Fongmi can map direct MediaCodec frames into Vulkan; other Vulkan builds start with copy mode.
     if (!MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.HARDWARE_DECODER)) {
@@ -524,14 +533,9 @@ class MPVView(
 
     // mpv.conf is parsed during init, after these, so its own values still win.
     if (FongMiMpv.isBuildSupported) {
-      PlaybackSession.setOptionString(
-        "android-vulkan-aimagereader-backend",
-        decoderPreferences.vulkanFrameImport.get().mpvValue,
-      )
-      PlaybackSession.setOptionString(
-        "demuxer-dovi-profile7",
-        decoderPreferences.doviProfile7.get().mpvValueFor(directOutput = false),
-      )
+      // FongMi's mpv only supplies the HLS MIME type after an extended M3U header, which keeps
+      // probing intact for every other input.
+      PlaybackSession.setOptionString("demuxer-lavf-hls-hint", "yes")
       // postInitOptions loads the user scripts itself, so they can be unloaded again live.
       PlaybackSession.setOptionString("load-scripts", "no")
     }
@@ -560,34 +564,46 @@ class MPVView(
     // match the video frame rate (e.g., 24fps content on 60Hz display).
     PlaybackSession.setOptionString("video-sync", "audio")
 
-    // FongMi's GPU motion core renders through gpu-next on Vulkan and needs display sync; on every
-    // other renderer playback keeps the defaults above. Changes after startup come from
-    // MotionInterpolationController.
+    // Motion frame generation needs display sync. The FongMi core renders through gpu-next on
+    // Vulkan; the upstream libplacebo path renders through either gpu VO (Vulkan or OpenGL).
+    // On every other renderer playback keeps the defaults above. Changes after startup come
+    // from MotionInterpolationController.
     val motion = inputs.motionInterpolation
+    val motionBackend = MotionInterpolation.activeBackend(decoderPreferences)
     val motionStarts =
       motion.enabled &&
         MotionInterpolation.barrier(context, decoderPreferences) == MotionAvailability.READY &&
-        backend.vo == "gpu-next" &&
-        useVulkan
+        when (motionBackend) {
+          MotionBackend.FONGMI_CUSTOM -> backend.vo == "gpu-next" && useVulkan
+          MotionBackend.UPSTREAM_LIBPLACEBO -> backend.vo == "gpu-next" || backend.vo == "gpu"
+          null -> false
+        }
     // A new core starts without mpvRx's motion settings; mpv.conf may still enable it.
     MotionInterpolation.appApplied =
-      motionStarts &&
-      !MpvConfigOverridePolicy.isOwnedByMpvConf(MotionInterpolation.OPTION)
+      motionStarts && !MpvConfigOverridePolicy.isOwnedByMpvConf(MotionInterpolation.optionName(decoderPreferences))
     if (motionStarts) {
-      MotionInterpolation.displayFpsOverride(context)?.let {
+      MotionInterpolation.displayFpsOverride(motion, context)?.let {
         PlaybackSession.setOptionString("display-fps-override", it)
       }
       PlaybackSession.setOptionString("video-sync", "display-resample")
-      PlaybackSession.setOptionString(
-        MotionInterpolation.OPTION,
-        MotionInterpolation.mpvTargetFps(motion, context).toString(),
-      )
+      when (motionBackend) {
+        MotionBackend.UPSTREAM_LIBPLACEBO ->
+          PlaybackSession.setOptionString(
+            MotionInterpolation.UPSTREAM_OPTION,
+            MotionInterpolation.UPSTREAM_ENABLED_VALUE,
+          )
+        else ->
+          PlaybackSession.setOptionString(
+            MotionInterpolation.OPTION,
+            MotionInterpolation.mpvTargetFps(motion, context).toString(),
+          )
+      }
     }
 
     // These are native property/command operations (shader list changes), not mpv options.
     // Running them before MPVLib.init() fails with "mpv_command: core not initialized".
     // Save the selection and apply it in postInitOptions(), before the first loadfile.
-    pendingStartupShaders = StartupShaderSelection(backend, requestedHdrMode, hdrScreenMode)
+    pendingStartupShaders = StartupShaderSelection(backend, requestedHdrMode)
 
     setupSubtitlesOptions()
     setupAudioOptions()
@@ -651,13 +667,12 @@ class MPVView(
         val output = PlaybackSession.getPropertyString("vo")?.takeUnless { it.isBlank() || it == "null" }
         val gpuApi = PlaybackSession.getPropertyString("gpu-api") ?: selection.backend.gpuApi
         val hdrMode = selection.requestedHdrMode.resolveForRenderer(output ?: selection.backend.vo, gpuApi)
-        if (hdrMode != selection.hdrMode) {
-          applyHdrScreenOutputProperties(
-            mode = hdrMode,
-            displayPeakNits = hdrToysDisplayPeakNits(context),
-            boostSdrToHdr = awaitInitInputs().boostSdrToHdr,
-          )
-        }
+        applyHdrScreenOutputProperties(
+          mode = hdrMode,
+          displayPeakNits = hdrToysDisplayPeakNits(context),
+          boostSdrToHdr = awaitInitInputs().boostSdrToHdr,
+          preview = HdrPreview(algorithm = awaitInitInputs().linearToneMap),
+        )
         applyHdrToysMode(hdrMode)
       }
     }
@@ -833,12 +848,10 @@ class MPVView(
 
   private fun ensureOsdSurfaceAttached() {
     val surface = osdSurface ?: return
-    if (isExiting ||
-      !surfaceBindingEnabled ||
-      !renderCallbacksEnabled ||
-      !surface.isValid ||
-      PlaybackSession.isOsdSurfaceAttachedTo(this)
-    ) {
+    if (isExiting || !surfaceBindingEnabled || !renderCallbacksEnabled || !surface.isValid) return
+    val useDirectOutput = dolbyVisionDirectOutput && !isTextureSurface
+    if (PlaybackSession.isOsdSurfaceAttachedTo(this)) {
+      PlaybackSession.setOsdDolbyVisionDirect(owner = this, direct = useDirectOutput)
       return
     }
     PlaybackSession.bindOsdSurface(
@@ -846,7 +859,7 @@ class MPVView(
       osdSurfaceWidth,
       osdSurfaceHeight,
       owner = this,
-      dolbyVisionDirect = dolbyVisionDirectOutput,
+      dolbyVisionDirect = useDirectOutput,
     )
   }
 
@@ -854,7 +867,9 @@ class MPVView(
   internal fun setDolbyVisionDirectOutput(enabled: Boolean) {
     if (dolbyVisionDirectOutput == enabled) return
     dolbyVisionDirectOutput = enabled
-    if (renderCallbacksEnabled && !isExiting) PlaybackSession.setOsdDolbyVisionDirect(owner = this, direct = enabled)
+    if (renderCallbacksEnabled && !isExiting) {
+      PlaybackSession.setOsdDolbyVisionDirect(owner = this, direct = enabled && !isTextureSurface)
+    }
   }
 
   override fun onOsdSurfaceAvailable(
@@ -893,6 +908,7 @@ class MPVView(
    */
   internal fun updateFrameRate(fps: Double? = null) {
     if (
+      surfaceFrameRateUnsupported ||
       android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R ||
       isExiting ||
       !surfaceBindingEnabled ||
@@ -931,15 +947,25 @@ class MPVView(
       )
       lastRequestedFrameRate = requested
       Log.d(TAG, "Requested content frame rate ${"%.3f".format(requested)} Hz")
-    } catch (e: Exception) {
-      Log.e(TAG, "Failed to set frame rate on surface", e)
+    } catch (e: Throwable) {
+      // NoSuchMethodError on frameworks missing setFrameRate escapes catch(Exception) (#1142):
+      // disable surface frame-rate requests instead of crashing or retrying on every call.
+      surfaceFrameRateUnsupported = true
+      Log.e(TAG, "Surface.setFrameRate unavailable; disabling surface frame-rate requests", e)
     }
   }
 
   private fun applyFrameRate() = updateFrameRate()
 
   private fun isMotionInterpolationRunning(): Boolean =
-    MotionInterpolation.isBuildSupported && (PlaybackSession.getPropertyInt(MotionInterpolation.OPTION) ?: 0) > 0
+    when (MotionInterpolation.activeBackend(decoderPreferences)) {
+      MotionBackend.UPSTREAM_LIBPLACEBO ->
+        PlaybackSession.getPropertyString(MotionInterpolation.UPSTREAM_OPTION) ==
+          MotionInterpolation.UPSTREAM_ENABLED_VALUE
+      MotionBackend.FONGMI_CUSTOM ->
+        (PlaybackSession.getPropertyInt(MotionInterpolation.OPTION) ?: 0) > 0
+      null -> false
+    }
 
   /** mpv cannot query Android's refresh rate; keep display sync in step with mode switches. */
   private val displayListener =
@@ -950,7 +976,7 @@ class MPVView(
 
       override fun onDisplayChanged(displayId: Int) {
         if (displayId != Display.DEFAULT_DISPLAY || isExiting || !isMotionInterpolationRunning()) return
-        MotionInterpolation.displayFpsOverride(context)?.let {
+        MotionInterpolation.displayFpsOverride(MotionInterpolation.config(decoderPreferences), context)?.let {
           PlaybackSession.setOptionString("display-fps-override", it)
         }
       }
@@ -1051,6 +1077,9 @@ class MPVView(
       add("sub-ass-force-style" to "")
       add("sub-ass-vsfilter-aspect-compat" to "yes")
       add("sub-ass-vsfilter-blur-compat" to "yes")
+      val removeHI = if (subtitlesPreferences.removeHI.get()) "yes" else "no"
+      add("sub-filter-sdh" to removeHI)
+      add("sub-filter-sdh-harder" to removeHI)
 
       // Delay for both primary and secondary (secondary-sub-delay exists in official mpv).
       add("sub-delay" to subDelay)
@@ -1202,7 +1231,6 @@ class MPVView(
         selectRuntimeStableAnime4K(
           mode = mode,
           quality = decoderPreferences.anime4kQuality.get(),
-          context = context,
           enableIn4k = decoderPreferences.anime4kIn4k.get(),
         )
       selection.reason?.let { reason ->
@@ -1255,7 +1283,10 @@ class MPVView(
     }
     val target =
       selectRenderBackend(
-        mediaCodecEmbed = decoderPreferences.mediaCodecEmbed.get(),
+        mediaCodecEmbed = decoderPreferences.mediaCodecEmbed.get() &&
+          !PlaybackSession.decoderAvailability.value.let {
+            it.generation == PlaybackSession.state.value.generation && it.embedUnavailable
+          },
         anime4kEnabled = decoderPreferences.enableAnime4K.get() && decoderPreferences.anime4kMode.get() != "OFF",
         gpuNextEnabled = decoderPreferences.gpuNext.get(),
         vulkanEnabled =
@@ -1275,8 +1306,17 @@ class MPVView(
           reason = "running",
         )
       if (target.configurationKey == current.configurationKey) return@withVideoOutput null
-      // android-set-gpu-output moves only between GPU renderers; MediaCodec embed needs a new core.
-      if (target.vo == MediaCodecEmbed.VO || current.vo == MediaCodecEmbed.VO) return@withVideoOutput false
+      if (target.vo == MediaCodecEmbed.VO || current.vo == MediaCodecEmbed.VO) {
+        if (target.vo == current.vo) return@withVideoOutput null
+        if (MpvConfigOverridePolicy.isOwnedByMpvConf("vo") ||
+          MpvConfigOverridePolicy.isOwnedByMpvConf("hwdec")
+        ) return@withVideoOutput false
+        val switched = PlaybackSession.switchEmbeddedOutput(
+          target.vo, target.gpuApi, target.gpuContext, preferredHwdecMode(target.gpuApi == "vulkan"),
+        )
+        if (switched) preparedInitInputs = null
+        return@withVideoOutput switched
+      }
       val clearHdrBeforeSwitch =
         current.vo == "gpu-next" &&
           target.vo == "gpu" &&

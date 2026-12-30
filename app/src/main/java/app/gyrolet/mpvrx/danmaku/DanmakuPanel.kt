@@ -47,8 +47,8 @@ import app.gyrolet.mpvrx.presentation.components.SliderItem
 import app.gyrolet.mpvrx.ui.components.IconSwitch
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
-import app.gyrolet.mpvrx.ui.player.controls.components.panels.DraggablePanel
-import app.gyrolet.mpvrx.ui.player.controls.components.panels.DraggablePanelHeader
+import app.gyrolet.mpvrx.ui.player.controls.components.panels.PlaybackPanel
+import app.gyrolet.mpvrx.ui.player.controls.components.panels.PlaybackPanelHeader
 import app.gyrolet.mpvrx.ui.player.controls.panelCardsColors
 import app.gyrolet.mpvrx.ui.theme.AppConnectedShapeTokens
 import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
@@ -142,10 +142,11 @@ fun DanmakuPanel(
     }
   var serverDraft by remember(serverUrl) { mutableStateOf(serverUrl) }
 
-  DraggablePanel(
+  PlaybackPanel(
+    onDismissRequest = onDismissRequest,
     modifier = modifier,
     header = {
-      DraggablePanelHeader(
+      PlaybackPanelHeader(
         title = "弹幕设置",
         onDismissRequest = onDismissRequest,
       )

@@ -180,6 +180,8 @@ class JellyfinViewModel(
 ) : AndroidViewModel(application),
   KoinComponent {
   private val jellyfinRepository: JellyfinRepository by inject()
+  val repository: JellyfinRepository
+    get() = jellyfinRepository
   private val playbackStateRepository: PlaybackStateRepository by inject()
   private val subtitlesPreferences: SubtitlesPreferences by inject()
   private val audioPreferences: AudioPreferences by inject()
@@ -1995,6 +1997,13 @@ class JellyfinViewModel(
     }
   }
 
+  fun refreshAfterMetadataEdit(itemId: String) {
+    if (_uiState.value.detailItem?.id == itemId) {
+      openDetailById(itemId)
+    }
+    refresh()
+  }
+
   fun openDetail(item: JellyfinItem) {
     val active = _uiState.value.activeServer ?: return
     detailJob?.cancel()
@@ -3080,6 +3089,7 @@ class JellyfinViewModel(
               } else {
                 state.detailItem
               },
+            detailEpisodes = updateList(state.detailEpisodes),
           )
         }
       }

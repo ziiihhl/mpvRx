@@ -33,13 +33,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -69,13 +67,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.presentation.components.PlayerSheet
-import app.gyrolet.mpvrx.ui.components.IconSwitch
-import app.gyrolet.mpvrx.ui.components.themedSegmentedButtonColors
+import app.gyrolet.mpvrx.presentation.components.TrackShape
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.controls.components.rememberTvInitialFocusRequester
 import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusGroup
 import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusHighlight
 import app.gyrolet.mpvrx.ui.player.controls.components.tvInitialFocus
+import app.gyrolet.mpvrx.ui.theme.AppConnectedControlShapeTokens
+import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
+import app.gyrolet.mpvrx.ui.theme.connectedShape
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import app.gyrolet.mpvrx.ui.components.AppSlider as Slider
@@ -172,16 +172,6 @@ fun EqualizerSheet(
     modifier = modifier.tvFocusGroup(),
     title = stringResource(R.string.btn_label_equalizer),
     leadingIcon = Icons.RoundedFilled.Equalizer,
-    actions = {
-      IconSwitch(
-        checked = state.isEnabled,
-        onCheckedChange = onEnabledChanged,
-        modifier =
-          Modifier
-            .tvInitialFocus(initialFocusRequester)
-            .tvFocusHighlight(RoundedCornerShape(12.dp), focusedScale = 1.04f),
-      )
-    },
   ) {
     Column(
       modifier =
@@ -189,7 +179,15 @@ fun EqualizerSheet(
           .fillMaxWidth()
           .padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
-      SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+      PlaybackSwitchRow(
+        label = stringResource(R.string.btn_label_equalizer),
+        checked = state.isEnabled,
+        onChange = onEnabledChanged,
+        modifier = Modifier.tvInitialFocus(initialFocusRequester),
+        horizontalInset = 0.dp,
+        contentHorizontalPadding = 16.dp,
+      )
+      SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), space = -AppConnectedControlShapeTokens.spacing) {
         listOf(R.string.equalizer_tab_tone, R.string.equalizer_tab_bands, R.string.autoeq_title).forEachIndexed {
           index,
           title,
@@ -200,8 +198,8 @@ fun EqualizerSheet(
               showAutoEq = index == 2
               if (index < 2) onModeChanged(EqualizerMode.entries[index])
             },
-            shape = SegmentedButtonDefaults.itemShape(index, 3),
-            colors = themedSegmentedButtonColors(),
+            shape = connectedShape(index, 3, ConnectedLayout.Horizontal, tokens = AppConnectedControlShapeTokens),
+            colors = playbackSegmentColors(),
           ) {
             Text(stringResource(title))
           }
@@ -429,14 +427,14 @@ private fun DynamicEqualizerContent(
     modifier = Modifier.fillMaxWidth(),
   )
   Spacer(modifier = Modifier.height(16.dp))
-  SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+  SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth(), space = -AppConnectedControlShapeTokens.spacing) {
     listOf(false, true).forEachIndexed { index, focused ->
       SegmentedButton(
         selected = state.toneFocused == focused,
         onClick = { onToneFocusChanged(focused) },
         enabled = state.isEnabled,
-        shape = SegmentedButtonDefaults.itemShape(index, 2),
-        colors = themedSegmentedButtonColors(),
+        shape = connectedShape(index, 2, ConnectedLayout.Horizontal, tokens = AppConnectedControlShapeTokens),
+        colors = playbackSegmentColors(),
       ) {
         Text(stringResource(if (focused) R.string.equalizer_bandwidth_focused else R.string.equalizer_bandwidth_broad))
       }
@@ -474,7 +472,7 @@ private fun TonePad(
         .fillMaxWidth()
         .height(190.dp)
         .padding(horizontal = 12.dp, vertical = 14.dp)
-        .clip(RoundedCornerShape(16.dp))
+        .clip(TrackShape)
         .background(surfaceColor.copy(alpha = if (enabled) 0.55f else 0.25f))
         .pointerInput(enabled) {
           if (!enabled) return@pointerInput
@@ -567,8 +565,8 @@ private fun PresetChip(
     modifier =
       Modifier
         .alpha(if (isEnabled) 1f else 0.38f)
-        .tvFocusHighlight(RoundedCornerShape(50), enabled = isEnabled, focusedScale = 1.03f)
-        .clip(RoundedCornerShape(50))
+        .tvFocusHighlight(TrackShape, enabled = isEnabled, focusedScale = 1.03f)
+        .clip(TrackShape)
         .background(
           if (isSelected) {
             MaterialTheme.colorScheme.primaryContainer
@@ -584,7 +582,7 @@ private fun PresetChip(
               MaterialTheme.colorScheme.outlineVariant
             },
           ),
-          RoundedCornerShape(50),
+          TrackShape,
         ).then(if (isEnabled && onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
         .padding(horizontal = 16.dp, vertical = 8.dp),
   ) {

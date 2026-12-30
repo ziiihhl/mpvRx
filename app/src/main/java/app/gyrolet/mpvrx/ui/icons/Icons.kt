@@ -2,6 +2,10 @@ package app.gyrolet.mpvrx.ui.icons
 
 import androidx.annotation.DrawableRes
 import com.composables.icons.materialsymbols.MaterialSymbols
+import com.composables.icons.materialsymbols.roundedfilled.Devices
+import com.composables.icons.materialsymbols.roundedfilled.Smartphone
+import com.composables.icons.materialsymbols.roundedfilled.Sync
+import com.composables.icons.materialsymbols.roundedfilled.Upload
 import com.composables.icons.materialsymbols.roundedfilled.`24fps_select`
 import com.composables.icons.materialsymbols.roundedfilled.`30fps_select`
 import com.composables.icons.materialsymbols.roundedfilled.`60fps_select`
@@ -80,6 +84,8 @@ import com.composables.icons.materialsymbols.roundedfilled.Folder
 import com.composables.icons.materialsymbols.roundedfilled.Folder_off
 import com.composables.icons.materialsymbols.roundedfilled.Folder_open
 import com.composables.icons.materialsymbols.roundedfilled.Folder_zip
+import com.composables.icons.materialsymbols.roundedfilled.Fullscreen
+import com.composables.icons.materialsymbols.roundedfilled.Fullscreen_exit
 import com.composables.icons.materialsymbols.roundedfilled.Format_align_center
 import com.composables.icons.materialsymbols.roundedfilled.Format_align_justify
 import com.composables.icons.materialsymbols.roundedfilled.Format_align_left
@@ -290,6 +296,8 @@ object Icons {
     val FolderOff by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Folder_off) }
     val FolderOpen by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Folder_open) }
     val FolderZip by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Folder_zip) }
+    val Fullscreen by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Fullscreen) }
+    val FullscreenExit by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Fullscreen_exit) }
     val FormatAlignCenter by lazy(
       LazyThreadSafetyMode.NONE,
     ) { AppIcon(MaterialSymbols.RoundedFilled.Format_align_center) }
@@ -339,6 +347,10 @@ object Icons {
     val Translate by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Translate) }
     val LinkOff by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Link_off) }
     val Lock by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Lock) }
+    val Devices by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Devices) }
+    val Smartphone by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Smartphone) }
+    val Sync by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Sync) }
+    val Upload by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Upload) }
     val LockOpen by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Lock_open) }
     val Lyrics by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Lyrics) }
     val DanmakuOn by lazy(LazyThreadSafetyMode.NONE) { AppIcon(app.gyrolet.mpvrx.R.drawable.ic_danmaku_on) }
@@ -520,5 +532,7 @@ object Icons {
     @DrawableRes val Stop = MaterialSymbolsR.drawable.materialsymbols_ic_stop_rounded_filled
 
     @DrawableRes val Close = MaterialSymbolsR.drawable.materialsymbols_ic_close_rounded_filled
+
+    @DrawableRes val Fullscreen = MaterialSymbolsR.drawable.materialsymbols_ic_fullscreen_rounded_filled
   }
 }

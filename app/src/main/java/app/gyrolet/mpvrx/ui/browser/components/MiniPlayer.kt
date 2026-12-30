@@ -94,6 +94,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.gyrolet.mpvrx.R
+import app.gyrolet.mpvrx.domain.network.NetworkPlaybackUri
 import app.gyrolet.mpvrx.domain.thumbnail.EmbeddedArtworkResolver
 import app.gyrolet.mpvrx.domain.thumbnail.getArtwork
 import app.gyrolet.mpvrx.domain.thumbnail.isLocalArtworkSource
@@ -167,7 +168,9 @@ fun MiniPlayer(modifier: Modifier = Modifier) {
   val isAudioOnlyItem =
     when (currentItem?.declaredMediaKind() ?: DeclaredPlaybackMediaKind.UNKNOWN) {
       DeclaredPlaybackMediaKind.AUDIO -> true
-      DeclaredPlaybackMediaKind.VIDEO -> false
+      // A video presented as audio (music layout) collapses and expands like a song.
+      DeclaredPlaybackMediaKind.VIDEO ->
+        currentItem != null && MediaPlaybackService.playsAsAudio(currentItem)
       DeclaredPlaybackMediaKind.UNKNOWN -> !hasRealVideo && (hasAlbumArt || tracks.any { it.isAudio })
     }
 
@@ -294,9 +297,11 @@ private fun MiniPlayerContent(
 ) {
   val sessionState by PlaybackSession.state.collectAsStateWithLifecycle()
   val queueState by PlaybackSession.queue.collectAsStateWithLifecycle()
-  val previousAvailable = PlaybackQueueReducer.hasPrevious(queueState)
-  val nextAvailable = PlaybackQueueReducer.hasNext(queueState)
   val currentItem = sessionState.currentItem
+  val chapterCount by PlaybackSession.propInt["chapters"].collectAsStateWithLifecycle()
+  val hasAudioChapters = isAudioOnlyItem && currentItem?.audiobook == null && (chapterCount ?: 0) > 1
+  val previousAvailable = hasAudioChapters || PlaybackQueueReducer.hasPrevious(queueState)
+  val nextAvailable = hasAudioChapters || PlaybackQueueReducer.hasNext(queueState)
   val paused by PlaybackSession.propBoolean["pause"].collectAsStateWithLifecycle()
   val rawMediaTitle by PlaybackSession.propString["media-title"].collectAsStateWithLifecycle()
   val duration by PlaybackSession.propInt["duration"].collectAsStateWithLifecycle()
@@ -670,11 +675,14 @@ private fun MiniPlayerContent(
       verticalAlignment = Alignment.CenterVertically,
     ) {
       // Music Cover Art
+      val inAppSheet = app.gyrolet.mpvrx.ui.player.LocalInAppMusicSheet.current
       Box(
         modifier =
           Modifier
             .size(40.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .onGloballyPositioned { coords ->
+              inAppSheet?.miniArtworkBounds = coords.boundsInRoot()
+            }.clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
       ) {
@@ -882,6 +890,9 @@ private fun rememberMiniPlayerArtwork(
       withContext(Dispatchers.IO) {
         if (isLocalArtworkSource(pathOrUri) && generator != app.gyrolet.mpvrx.preferences.ThumbnailGenerator.Native) {
           return@withContext MiniPlayerArtwork(bitmap = repository.getArtwork(pathOrUri))
+        }
+        if (pathOrUri != null && NetworkPlaybackUri.parse(pathOrUri) != null) {
+          return@withContext MiniPlayerArtwork(bitmap = repository.getArtwork(pathOrUri, artworkUri))
         }
         runCatching {
           val nativeArtworkUri =

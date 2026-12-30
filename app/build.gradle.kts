@@ -61,7 +61,7 @@ val sideloadDistributions = setOf("standard", "noVulkan", "fongmi")
 // AGP cannot build an app bundle while ABI splits produce multiple APKs (issuetracker 402800800).
 val isBundleBuild =
   gradle.startParameter.taskNames.any { it.substringAfterLast(':').startsWith("bundle") }
-val releaseVersionCode = 307
+val releaseVersionCode = 310
 val versionCodeBandSize = 10_000
 val stableVersionCode = releaseVersionCode * versionCodeBandSize + (versionCodeBandSize - 1)
 val ciUpdateBaseCode =
@@ -109,7 +109,7 @@ android {
     targetSdk = 36
     // Stable occupies the top of its version band.
     versionCode = stableVersionCode
-    versionName = "3.3.0"
+    versionName = "3.5.1"
 
     vectorDrawables {
       useSupportLibrary = true
@@ -180,6 +180,10 @@ android {
       buildConfigField("boolean", "MPV_SUPPORTS_MEDIACODEC_VULKAN", usesFongMi)
       // FongMi's mpv ships the GPU motion interpolation core.
       buildConfigField("boolean", "MPV_SUPPORTS_MOTION_INTERPOLATION", usesFongMi)
+      // Every variant's mpv carries upstream libplacebo motion frame generation
+      // (--interpolation=motion, needs PL_API_VER >= 418); FongMi builds additionally
+      // ship FongMi's custom motion core above, selectable in motion settings.
+      buildConfigField("boolean", "MPV_SUPPORTS_UPSTREAM_MOTION_INTERPOLATION", "true")
       // FongMi's mpv can send Dolby Vision straight to MediaCodec with a separate subtitle Surface.
       buildConfigField("boolean", "MPV_SUPPORTS_DOLBY_VISION_DIRECT", usesFongMi)
       // FongMi's mpv swaps the Android Surface inside the running video output.
@@ -400,6 +404,8 @@ configurations.configureEach {
 }
 
 dependencies {
+  testImplementation("junit:junit:4.13.2")
+  implementation("io.github.kyant0:taglib:1.0.6")
   implementation(libs.androidx.activity.compose)
   implementation(platform(libs.androidx.compose.bom))
   implementation(libs.androidx.ui)
@@ -479,9 +485,12 @@ dependencies {
   implementation(libs.libarchive.android)
   implementation(libs.nanohttpd)
   implementation(libs.reorderable)
+  implementation(libs.lazycolumnscrollbar)
   implementation(libs.androidx.biometric)
   implementation(libs.telephoto.zoomable)
+  implementation(libs.haze.core)
   implementation(libs.haze.blur)
+  implementation(libs.haze.blur.material3)
   implementation(libs.kyant.backdrop)
   implementation(libs.kyant.shapes)
 

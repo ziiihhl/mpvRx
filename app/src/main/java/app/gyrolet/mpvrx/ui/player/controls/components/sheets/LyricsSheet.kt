@@ -7,8 +7,13 @@ package app.gyrolet.mpvrx.ui.player.controls.components.sheets
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,12 +36,16 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.domain.lyrics.LyricsSourceType
 import app.gyrolet.mpvrx.presentation.components.PlayerSheet
+import app.gyrolet.mpvrx.presentation.components.TrackShape
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.PlaybackSession
@@ -71,14 +82,25 @@ fun LyricsSheet(
 
   val listState = rememberLazyListState()
 
-  // Auto-scroll to active line
-  LaunchedEffect(state.activeLineIndex) {
-    if (state.activeLineIndex >= 0) {
-      val targetItem = (state.activeLineIndex - 2).coerceAtLeast(0)
-      val _ =
-        runCatching {
-          listState.animateScrollToItem(targetItem)
-        }
+  // A manual swipe or lyric seek keeps the reader's place, even when the active line
+  // comes back into view. Only the jump chip resumes following for this timeline.
+  val playbackState by PlaybackSession.state.collectAsState()
+  val lyricsJumpKey = remember(playbackState.currentItem?.stableId, state.lyrics?.synced) {
+    playbackState.currentItem?.stableId to state.lyrics?.synced?.map { it.time }
+  }
+  var followingActiveLine by remember(lyricsJumpKey) { mutableStateOf(true) }
+  LaunchedEffect(listState, lyricsJumpKey) {
+    listState.interactionSource.interactions.collect { interaction ->
+      if (interaction is DragInteraction.Start) followingActiveLine = false
+    }
+  }
+
+  LaunchedEffect(state.activeLineIndex, followingActiveLine, lyricsJumpKey) {
+    if (!followingActiveLine) return@LaunchedEffect
+    val target = state.activeLineIndex
+    if (target >= 0) {
+      val targetItem = (target - 2).coerceAtLeast(0)
+      val _ = runCatching { listState.animateScrollToItem(targetItem) }
     }
   }
 
@@ -151,6 +173,7 @@ fun LyricsSheet(
         val hasOnline = state.onlineLyrics != null && state.onlineLyrics?.isValid() == true
 
         FilterChip(
+          shape = TrackShape,
           selected =
             state.selectedSource == LyricsSourceType.EMBEDDED || state.selectedSource == LyricsSourceType.LOCAL,
           onClick = { viewModel.switchLyricsSource(LyricsSourceType.EMBEDDED) },
@@ -174,6 +197,7 @@ fun LyricsSheet(
         )
 
         FilterChip(
+          shape = TrackShape,
           selected = state.selectedSource == LyricsSourceType.ONLINE,
           onClick = { viewModel.switchLyricsSource(LyricsSourceType.ONLINE) },
           label = {
@@ -278,17 +302,19 @@ fun LyricsSheet(
                       .fillMaxWidth()
                       .clip(RoundedCornerShape(8.dp))
                       .clickable {
+                        followingActiveLine = false
                         val targetSeconds = line.time / 1000f
                         PlaybackSession.command("seek", targetSeconds.toString(), "absolute+exact")
                       }.padding(vertical = 4.dp, horizontal = 8.dp),
                   horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                  val displayLine = line.line.ifBlank { "•••" }
                   Text(
-                    text = line.line,
+                    text = displayLine,
                     color = textColor,
                     fontSize = if (isActive) 20.sp else 16.sp,
                     fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                    fontFamily = fontFamilyForText(line.line),
+                    fontFamily = fontFamilyForText(displayLine),
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth(),
                   )
@@ -358,6 +384,16 @@ fun LyricsSheet(
             }
           }
         }
+
+        JumpToActiveLineButtonIfNeeded(
+          visible =
+            !followingActiveLine && state.activeLineIndex >= 0 && state.lyrics?.synced?.isNotEmpty() == true,
+          listState = listState,
+          activeLineIndex = state.activeLineIndex,
+          modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+        ) {
+          followingActiveLine = true
+        }
       }
 
       Spacer(modifier = Modifier.height(12.dp))
@@ -384,6 +420,70 @@ fun LyricsSheet(
           }
         }
       }
+    }
+  }
+}
+
+/**
+ * Animated gate for [JumpToActiveLineButton]. Kept in its own composable so
+ * the call site inside the sheet's Column > Box nesting has no competing
+ * ColumnScope/BoxScope implicit receivers for AnimatedVisibility to resolve
+ * against.
+ */
+@Composable
+private fun JumpToActiveLineButtonIfNeeded(
+  visible: Boolean,
+  listState: LazyListState,
+  activeLineIndex: Int,
+  modifier: Modifier = Modifier,
+  onClick: () -> Unit,
+) {
+  AnimatedVisibility(
+    visible = visible,
+    enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 2 },
+    exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
+    modifier = modifier,
+  ) {
+    JumpToActiveLineButton(listState = listState, activeLineIndex = activeLineIndex, onClick = onClick)
+  }
+}
+
+/** The way back to the line being sung, shown after a manual swipe pauses following. */
+@Composable
+private fun JumpToActiveLineButton(
+  listState: LazyListState,
+  activeLineIndex: Int,
+  onClick: () -> Unit,
+) {
+  val activeAbove = activeLineIndex >= 0 && activeLineIndex < listState.firstVisibleItemIndex
+  Surface(
+    onClick = onClick,
+    shape = TrackShape,
+    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+    shadowElevation = 6.dp,
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      Icon(
+        imageVector =
+          if (activeAbove) {
+            Icons.RoundedFilled.KeyboardArrowUp
+          } else {
+            Icons.RoundedFilled.KeyboardArrowDown
+          },
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.size(18.dp),
+      )
+      Text(
+        text = stringResource(R.string.lyrics_jump_to_current_line),
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurface,
+      )
     }
   }
 }

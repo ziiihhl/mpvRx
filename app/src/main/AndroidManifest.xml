@@ -97,6 +97,15 @@
         <meta-data
             android:name="com.samsung.android.support.ongoing_activity"
             android:value="true" />
+        <!-- HyperOS on Xiaomi tablets draws a three-dot multitasking handle over every window
+             and keeps it visible over fullscreen video; there is no user setting to hide it
+             (#1139). HyperOS SystemUI reads this property and omits the handle when false.
+             Nothing else reads it: inert on non-Xiaomi devices and below API 31. Declared at
+             application level (the placement verified on HyperOS) and again on PlayerActivity
+             below for builds that key the decoration off the activity. -->
+        <property
+            android:name="miui.window.DOT_ENABLED"
+            android:value="false" />
 
         <service
             android:name="androidx.appcompat.app.AppLocalesMetadataHolderService"
@@ -153,6 +162,25 @@
             android:resizeableActivity="true"
             android:theme="@style/Theme.mpvrx.Splash">
         </activity>
+
+        <!-- Custom URI entry point so external controllers (Home Assistant / Android TV
+             Remote, Tasker, voice assistants, custom launchers) can open mpvRx by deep
+             link, e.g. mpvrx://home, instead of relying on a market:// launch that many
+             TV launchers cannot resolve (#1206). This alias is not in LauncherIconManager's
+             managed Icon*/legacy list, so icon changes never toggle it; it stays enabled
+             in every flavor, including playstore. -->
+        <activity-alias
+            android:name=".UriLauncherAlias"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:enabled="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="mpvrx" />
+            </intent-filter>
+        </activity-alias>
 
         <activity
             android:name=".PurpleMainActivity"
@@ -1244,9 +1272,13 @@
         <activity
             android:name=".ui.editor.ExternalTextEditorActivity"
             android:exported="true"
+            android:icon="@mipmap/ic_editor_entry"
+            android:label="@string/entry_editor_label"
             android:theme="@style/Theme.mpvrx"
             android:windowSoftInputMode="adjustResize">
-            <intent-filter>
+            <intent-filter
+                android:icon="@mipmap/ic_editor_entry"
+                android:label="@string/entry_editor_label">
                 <action android:name="android.intent.action.VIEW" />
                 <action android:name="android.intent.action.EDIT" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -1318,6 +1350,10 @@
             android:resizeableActivity="true"
             android:supportsPictureInPicture="true"
             android:theme="@style/Theme.mpvrx.Player">
+            <!-- Hide the HyperOS three-dot multitasking handle during playback (#1139). -->
+            <property
+                android:name="miui.window.DOT_ENABLED"
+                android:value="false" />
             <!-- MIME-only discovery lets external-player pickers find mpvRx before they
                  attach the final stream URI. URI playback remains constrained below. -->
             <intent-filter>
@@ -1549,6 +1585,7 @@
         <activity
             android:name=".ui.mediainfo.MediaInfoActivity"
             android:exported="true"
+            android:icon="@mipmap/ic_media_info"
             android:theme="@style/Theme.mpvrx"
             android:label="@string/ui_media_info" />
 
@@ -1557,8 +1594,11 @@
             android:targetActivity=".ui.mediainfo.MediaInfoActivity"
             android:exported="true"
             android:enabled="true"
+            android:icon="@mipmap/ic_media_info"
             android:label="@string/ui_media_info">
-            <intent-filter>
+            <intent-filter
+                android:icon="@mipmap/ic_media_info"
+                android:label="@string/ui_media_info">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
 
@@ -1579,7 +1619,9 @@
                 <data android:mimeType="application/vnd.apple.mpegurl" />
                 <data android:mimeType="application/*" />
             </intent-filter>
-            <intent-filter>
+            <intent-filter
+                android:icon="@mipmap/ic_media_info"
+                android:label="@string/ui_media_info">
                 <action android:name="android.intent.action.VIEW" />
 
                 <category android:name="android.intent.category.DEFAULT" />

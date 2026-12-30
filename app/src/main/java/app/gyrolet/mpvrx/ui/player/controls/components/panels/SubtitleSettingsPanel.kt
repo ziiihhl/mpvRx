@@ -21,7 +21,7 @@ import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.ui.player.PlayerViewModel
 import app.gyrolet.mpvrx.ui.theme.AppConnectedShapeTokens
 import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
-import app.gyrolet.mpvrx.ui.theme.rememberConnectedShape
+import app.gyrolet.mpvrx.ui.theme.connectedShape
 import app.gyrolet.mpvrx.ui.theme.spacing
 
 @Composable
@@ -30,10 +30,11 @@ fun SubtitleSettingsPanel(
   onDismissRequest: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  DraggablePanel(
+  PlaybackPanel(
+    onDismissRequest = onDismissRequest,
     modifier = modifier,
     header = {
-      DraggablePanelHeader(
+      PlaybackPanelHeader(
         title = stringResource(R.string.player_sheets_subtitles_settings_title),
         onDismissRequest = onDismissRequest,
       )
@@ -45,13 +46,15 @@ fun SubtitleSettingsPanel(
     ) {
       SubtitleSettingsTypographyCard(
         viewModel = viewModel,
-        shape = rememberConnectedShape(0, 3, ConnectedLayout.Vertical),
+        modifier = Modifier.fillMaxWidth(),
+        shape = connectedShape(0, 3, ConnectedLayout.Vertical),
       )
       SubtitleSettingsColorsCard(
         viewModel = viewModel,
-        shape = rememberConnectedShape(1, 3, ConnectedLayout.Vertical),
+        modifier = Modifier.fillMaxWidth(),
+        shape = connectedShape(1, 3, ConnectedLayout.Vertical),
       )
-      SubtitlesMiscellaneousCard(shape = rememberConnectedShape(2, 3, ConnectedLayout.Vertical))
+      SubtitlesMiscellaneousCard(modifier = Modifier.fillMaxWidth(), shape = connectedShape(2, 3, ConnectedLayout.Vertical))
     }
   }
 }

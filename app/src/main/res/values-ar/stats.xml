@@ -36,6 +36,12 @@
   <string name="stats_lua_resolution">الدقة:</string>
   <string name="stats_lua_output_resolution">دقة الإخراج:</string>
   <string name="stats_lua_format">التنسيق:</string>
+  <string name="stats_lua_render_target">هدف العرض:</string>
+  <string name="stats_lua_dolby_vision">Dolby Vision:</string>
+  <string name="stats_lua_bl_decoder">مفكك BL:</string>
+  <string name="stats_lua_el_decoder">مفكك EL:</string>
+  <string name="stats_lua_fel_frames">إطارات FEL:</string>
+  <string name="stats_lua_decoder_output">مخرجات فك الترميز:</string>
   <string name="stats_lua_levels">المستويات:</string>
   <string name="stats_lua_chroma_loc">موضع عينات اللون:</string>
   <string name="stats_lua_colormatrix">مصفوفة الألوان:</string>
@@ -57,6 +63,7 @@
   <string name="stats_lua_timecode" formatted="false">الرمز الزمني %s:</string>
   <string name="stats_lua_estimated_smpte">SMPTE تقديري</string>
   <string name="stats_lua_bitrate">معدل البت:</string>
+  <string name="stats_lua_gpu_load">حمل GPU:</string>
   <string name="stats_lua_filters">المرشحات:</string>
   <string name="stats_lua_target_fps" formatted="false">الهدف %d إطار/ث</string>
   <string name="stats_lua_s_synthesis_s" formatted="false">%.1f/ث، توليد %.1f/ث</string>

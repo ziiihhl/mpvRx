@@ -19,8 +19,12 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/** A break worth interrupting the line for. Anything shorter just reads as pacing. */
-internal const val MIN_GAP_MS = 4_000
+/**
+ * A break worth interrupting the line for: during it the panel shows the
+ * instrumental dots instead of leaving the finished line lit. Shorter pauses
+ * between phrases are just pacing, and the line stays up through them.
+ */
+internal const val MIN_GAP_MS = 7_000
 
 /** A line with the stamp at which it stops being sung, used to find the silences. */
 internal data class TimedLine(
@@ -31,14 +35,18 @@ internal data class TimedLine(
 )
 
 /** Wraps lines fetched from a provider into a valid [Lyrics], or null when there is nothing to show. */
-internal fun lyricsFromSynced(lines: List<SyncedLine>): Lyrics? {
+internal fun lyricsFromSynced(
+  lines: List<SyncedLine>,
+  sourceType: LyricsSourceType = LyricsSourceType.ONLINE,
+  areFromRemote: Boolean = true,
+): Lyrics? {
   if (lines.none { it.line.isNotBlank() }) return null
   val sorted = lines.sortedBy { it.time }
   return Lyrics(
     plain = sorted.map { it.line },
     synced = sorted,
-    areFromRemote = true,
-    sourceType = LyricsSourceType.ONLINE,
+    areFromRemote = areFromRemote,
+    sourceType = sourceType,
   )
 }
 
@@ -70,7 +78,19 @@ internal fun lyricsFromPlain(text: String): Lyrics? {
 internal fun parseProviderText(raw: String): Lyrics? {
   val content = unwrapEnvelope(raw) ?: return null
   return when {
-    TtmlLyrics.looksLike(content) -> TtmlLyrics.parse(content)?.let(::lyricsFromSynced)
+    TtmlLyrics.looksLike(content) -> {
+      val songwriters = TtmlLyrics.parseSongwriters(content).takeIf { it.isNotEmpty() }
+      TtmlLyrics.parse(content)?.let { lyricsFromSynced(it)?.copy(songwriters = songwriters) }
+        ?: TtmlLyrics.parsePlain(content)?.takeIf { it.isNotEmpty() }?.let { lines ->
+          Lyrics(
+            plain = lines,
+            synced = null,
+            areFromRemote = true,
+            sourceType = LyricsSourceType.ONLINE,
+            songwriters = songwriters,
+          )
+        }
+    }
     KaraokeLrc.looksLike(content) -> lyricsFromSynced(KaraokeLrc.parse(content))
     content.trimStart().startsWith("<") -> null
     else -> parseLrcText(content)

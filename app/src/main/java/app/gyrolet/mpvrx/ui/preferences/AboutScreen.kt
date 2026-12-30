@@ -68,7 +68,6 @@ import app.gyrolet.mpvrx.BuildConfig
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.domain.update.UpdateManager
 import app.gyrolet.mpvrx.presentation.crash.CrashActivity.Companion.collectDeviceInfo
-import app.gyrolet.mpvrx.ui.components.IconSwitch
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.preferences.components.SwitchPreference
@@ -136,7 +135,7 @@ object AboutScreen : ScrollableSettingsScreen {
       Column(
         modifier =
           Modifier
-            .padding(paddingValues)
+            .settingsScaffoldPadding(paddingValues)
             .verticalScroll(settingsScrollState)
             .padding(settingsContentPadding()),
       ) {
@@ -145,17 +144,18 @@ object AboutScreen : ScrollableSettingsScreen {
             modifier =
               Modifier
                 .drawWithCache {
-                  val cx = size.width - size.width * fraction
-                  val cy = size.height * fraction
-
-                  val gradient =
-                    Brush.radialGradient(
-                      colors = listOf(colorPrimary, colorTertiary),
-                      center = Offset(cx, cy),
-                      radius = 800f,
-                    )
-
                   onDrawBehind {
+                    // Read `fraction` here, in the draw phase: reading it in the cache block
+                    // invalidated the cache (and rebuilt this gradient) on every animation
+                    // frame of the infinite transition.
+                    val cx = size.width - size.width * fraction
+                    val cy = size.height * fraction
+                    val gradient =
+                      Brush.radialGradient(
+                        colors = listOf(colorPrimary, colorTertiary),
+                        center = Offset(cx, cy),
+                        radius = 800f,
+                      )
                     drawRoundRect(
                       brush = gradient,
                       cornerRadius =
@@ -165,7 +165,8 @@ object AboutScreen : ScrollableSettingsScreen {
                         ),
                     )
                   }
-                }.padding(16.dp),
+                }
+                .padding(16.dp),
           ) {
             Column {
               Row(verticalAlignment = Alignment.CenterVertically) {
@@ -513,65 +514,40 @@ object AboutScreen : ScrollableSettingsScreen {
                 enabled = !updateState.isDownloading && !updateState.isInstalling && !updateState.awaitingApproval,
                 modifier = Modifier.settingsSearchTarget(R.string.update_use_ci_builds),
               )
+              if (!usesCiUpdates) {
+                PreferenceDivider()
+              }
             }
             if (!usesCiUpdates) {
-              Row(
-                modifier =
-                  Modifier
-                    .fillMaxWidth()
-                    .settingsSearchTarget(R.string.ui_auto_check_for_updates)
-                    .clickable { updateViewModel.toggleAutoUpdate(!isAutoUpdateEnabled) }
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-              ) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(
-                    text = stringResource(R.string.ui_auto_check_for_updates),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = cs.onSurface,
-                  )
-                  Spacer(modifier = Modifier.height(2.dp))
-                  Text(
-                    text = stringResource(R.string.ui_check_on_startup),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = cs.outline,
-                  )
-                }
-                IconSwitch(
-                  checked = isAutoUpdateEnabled,
-                  onCheckedChange = { updateViewModel.toggleAutoUpdate(it) },
-                )
-              }
+              SwitchPreference(
+                value = isAutoUpdateEnabled,
+                onValueChange = updateViewModel::toggleAutoUpdate,
+                title = { Text(stringResource(R.string.ui_auto_check_for_updates)) },
+                summary = { Text(stringResource(R.string.ui_check_on_startup)) },
+                modifier = Modifier.settingsSearchTarget(R.string.ui_auto_check_for_updates),
+              )
             }
 
             if (!usesCiUpdates && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-              Row(
-                modifier =
-                  Modifier
-                    .fillMaxWidth()
-                    .settingsSearchTarget(R.string.update_auto_install)
-                    .clickable { updateViewModel.toggleAutoInstall(!isAutoInstallEnabled) }
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-              ) {
-                Text(
-                  text = stringResource(R.string.update_auto_install),
-                  modifier = Modifier.weight(1f),
-                  style = MaterialTheme.typography.titleMedium,
-                  fontWeight = FontWeight.SemiBold,
-                  color = cs.onSurface,
-                )
-                IconSwitch(
-                  checked = isAutoInstallEnabled,
-                  onCheckedChange = { updateViewModel.toggleAutoInstall(it) },
-                )
-              }
+              PreferenceDivider()
+              SwitchPreference(
+                value = isAutoInstallEnabled,
+                onValueChange = updateViewModel::toggleAutoInstall,
+                title = { Text(stringResource(R.string.update_auto_install)) },
+                enabled = isAutoUpdateEnabled,
+                modifier = Modifier.settingsSearchTarget(R.string.update_auto_install),
+              )
             }
 
-            Column(modifier = Modifier.padding(16.dp)) {
+            PreferenceDivider()
+
+            Column(
+              modifier =
+                Modifier.padding(
+                  horizontal = SettingsLayout.rowHorizontalPadding,
+                  vertical = SettingsLayout.rowVerticalPadding,
+                ),
+            ) {
               Button(
                 onClick = { updateViewModel.checkForUpdate(manual = true) },
                 modifier = Modifier.fillMaxWidth().height(50.dp),

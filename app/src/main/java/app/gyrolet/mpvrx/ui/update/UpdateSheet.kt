@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -70,7 +69,9 @@ fun UpdateSheet(
 
   ResponsiveBottomSheet(
     onDismissRequest = onDismiss,
-    dismissEnabled = !busy,
+    // Always dismissible: closing mid-download hands progress to the top banner instead
+    // of trapping the user in the sheet until the download finishes.
+    dismissEnabled = true,
     title =
       stringResource(
         when {
@@ -88,7 +89,6 @@ fun UpdateSheet(
       modifier =
         Modifier
           .fillMaxWidth()
-          .navigationBarsPadding()
           .padding(horizontal = 16.dp)
           // TV: Up/Down scroll the release notes once focus has nowhere else to go.
           .tvScrollWhenFocusCannotMove(notesScroll),
@@ -164,7 +164,7 @@ fun UpdateSheet(
       }
       if (state.isInstalling) {
         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        Text(stringResource(R.string.update_installing), style = MaterialTheme.typography.bodySmall)
+        Text(stringResource(R.string.update_preparing), style = MaterialTheme.typography.bodySmall)
       }
       if (state.queued) {
         Text(stringResource(R.string.update_download_waiting), style = MaterialTheme.typography.bodySmall)

@@ -78,10 +78,13 @@ class AppearancePreferences(
   val customWallpaperAlpha = preferenceStore.getFloat("custom_wallpaper_alpha", 1f)
   val customWallpaperUseColors = preferenceStore.getBoolean("custom_wallpaper_use_colors", false)
   val amoledMode = preferenceStore.getBoolean("amoled_mode", false)
+  val enableBounceAnimation = preferenceStore.getBoolean("enable_bounce_animation", false)
 
   // Opt-in: glass records the screen behind it every frame and moves player video to a TextureView.
   val liquidGlassEnabled = preferenceStore.getBoolean("liquid_glass_enabled", false)
   val liquidGlassInHdr = preferenceStore.getBoolean("liquid_glass_in_hdr", false)
+  val liquidGlassInVideoPlayer = preferenceStore.getBoolean("liquid_glass_in_video_player", true)
+  val liquidGlassInAudioPlayer = preferenceStore.getBoolean("liquid_glass_in_audio_player", true)
   val liquidGlassOpacity = preferenceStore.getFloat("liquid_glass_opacity", 1f)
   val liquidGlassBlur = preferenceStore.getFloat("liquid_glass_blur", 1f)
   val liquidGlassRefractionHeight = preferenceStore.getFloat("liquid_glass_refraction_height", 1f)
@@ -149,7 +152,11 @@ class AppearancePreferences(
   val showNetworkTab = preferenceStore.getBoolean("show_network_tab", false)
   val showJellyfinTab = preferenceStore.getBoolean("show_jellyfin_tab", false)
 
-  /** Persistent visual order of bottom navigation tabs. Home remains the root destination. */
+  /**
+   * Persistent visual order of bottom navigation tabs. The first tab in the order is the
+   * default (root) destination shown on a fresh start; every tab including HOME can be
+   * reordered and moved to/from that position.
+   */
   val bottomNavigationOrder =
     preferenceStore.getObject(
       key = "bottom_navigation_tab_order",
@@ -163,7 +170,7 @@ class AppearancePreferences(
             .map(String::trim)
             .filter { it in defaults }
             .distinct()
-        listOf("HOME") + parsed.filterNot { it == "HOME" } + defaults.drop(1).filterNot { it in parsed }
+        parsed + defaults.filterNot { it in parsed }
       },
     )
   val showQuickPlayFab = preferenceStore.getBoolean("show_quick_play_fab", true)

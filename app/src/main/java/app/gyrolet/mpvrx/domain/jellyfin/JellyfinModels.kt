@@ -315,4 +315,5 @@ data class JellyfinUser(
   val audioLanguage: String? = null,
   val subtitleLanguage: String? = null,
   val normalizedServerUrl: String = "",
+  val isAdministrator: Boolean = false,
 )

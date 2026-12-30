@@ -41,7 +41,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -56,6 +55,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import app.gyrolet.mpvrx.ui.player.controls.components.sheets.PlaybackSwitchRow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -85,17 +85,15 @@ import androidx.lifecycle.findViewTreeViewModelStoreOwner
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.presentation.components.AppComboBox
 import app.gyrolet.mpvrx.presentation.components.RepeatingIconButton
-import app.gyrolet.mpvrx.ui.components.IconSwitch
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.Panels
 import app.gyrolet.mpvrx.ui.player.PlaybackSession
 import app.gyrolet.mpvrx.ui.player.PlayerActivity
 import app.gyrolet.mpvrx.ui.player.PlayerViewModel
-import app.gyrolet.mpvrx.ui.player.controls.components.panels.DraggablePanel
-import app.gyrolet.mpvrx.ui.player.controls.components.panels.DraggablePanelHeader
-import app.gyrolet.mpvrx.ui.player.controls.components.panels.PanelConnectedTile
+import app.gyrolet.mpvrx.ui.player.controls.components.panels.PlaybackPanel
+import app.gyrolet.mpvrx.ui.player.controls.components.panels.PlaybackPanelHeader
+import app.gyrolet.mpvrx.ui.player.controls.components.panels.PanelControl
 import app.gyrolet.mpvrx.ui.theme.AppConnectedControlShapeTokens
-import app.gyrolet.mpvrx.ui.theme.AppConnectedShapeTokens
 import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
 import app.gyrolet.mpvrx.ui.theme.MpvrxTheme
 import app.gyrolet.mpvrx.ui.theme.rememberConnectedShape
@@ -812,9 +810,10 @@ private fun ClipEditorPanel(
   var endTimeValid by remember { mutableStateOf(true) }
   BackHandler(onBack = onCancel)
 
-  DraggablePanel(
+  PlaybackPanel(
+    onDismissRequest = onCancel,
     header = {
-      DraggablePanelHeader(
+      PlaybackPanelHeader(
         title = stringResource(R.string.clip_action),
         onDismissRequest = onCancel,
         leadingContent = {
@@ -835,12 +834,8 @@ private fun ClipEditorPanel(
     val maxStart = ((end ?: maxTime) - MIN_CLIP_SECONDS.toFloat()).coerceAtLeast(0f)
     val minEnd = (state.startSeconds + MIN_CLIP_SECONDS.toFloat()).coerceAtMost(maxTime)
     val showSlider = end != null && duration > MIN_CLIP_SECONDS.toFloat()
-    val startRow = if (showSlider) 1 else 0
-    val rangeRows = startRow + 3
     val hasAudio = state.audioTracks.isNotEmpty()
     val hasSubtitles = state.subtitleTracks.isNotEmpty()
-    val subtitleRow = if (hasAudio) 2 else 1
-    val outputRows = 1 + (if (hasAudio) 1 else 0) + (if (hasSubtitles) 2 else 0)
 
     Column(
       modifier = Modifier.padding(MaterialTheme.spacing.medium),
@@ -856,7 +851,7 @@ private fun ClipEditorPanel(
 
       ClipSection(title = stringResource(R.string.clip_section_range)) {
         if (showSlider) {
-          PanelConnectedTile(index = 0, itemCount = rangeRows) {
+          PanelControl {
             val start = state.startSeconds.coerceIn(0f, duration)
             val safeEnd = end.coerceIn(start + MIN_CLIP_SECONDS.toFloat(), duration)
             val rangeDescription = stringResource(R.string.clip_options)
@@ -879,7 +874,7 @@ private fun ClipEditorPanel(
             )
           }
         }
-        PanelConnectedTile(index = startRow, itemCount = rangeRows) {
+        PanelControl {
           ClipPointRow(
             label = stringResource(R.string.clip_start_short),
             seconds = state.startSeconds,
@@ -893,7 +888,7 @@ private fun ClipEditorPanel(
             onMark = onMarkStart,
           )
         }
-        PanelConnectedTile(index = startRow + 1, itemCount = rangeRows) {
+        PanelControl {
           ClipPointRow(
             label = stringResource(R.string.clip_end_short),
             seconds = end,
@@ -907,7 +902,7 @@ private fun ClipEditorPanel(
             onMark = onMarkEnd,
           )
         }
-        PanelConnectedTile(index = startRow + 2, itemCount = rangeRows) {
+        PanelControl {
           ClipLengthPresets(
             currentLength = end?.let { it - state.startSeconds },
             enabled = editable,
@@ -926,7 +921,7 @@ private fun ClipEditorPanel(
       }
 
       ClipSection(title = stringResource(R.string.clip_section_output)) {
-        PanelConnectedTile(index = 0, itemCount = outputRows) {
+        PanelControl {
           ClipCropRow(
             crop = state.crop,
             enabled = editable,
@@ -935,7 +930,7 @@ private fun ClipEditorPanel(
           )
         }
         if (hasAudio) {
-          PanelConnectedTile(index = 1, itemCount = outputRows) {
+          PanelControl {
             ClipTrackPicker(
               title = stringResource(R.string.clip_audio_track),
               icon = Icons.RoundedFilled.Audiotrack,
@@ -947,7 +942,7 @@ private fun ClipEditorPanel(
           }
         }
         if (hasSubtitles) {
-          PanelConnectedTile(index = subtitleRow, itemCount = outputRows) {
+          PanelControl {
             ClipTrackPicker(
               title = stringResource(R.string.clip_subtitle_track),
               icon = Icons.RoundedFilled.Subtitles,
@@ -957,7 +952,7 @@ private fun ClipEditorPanel(
               enabled = editable,
             )
           }
-          PanelConnectedTile(index = subtitleRow + 1, itemCount = outputRows) {
+          PanelControl {
             ClipSwitchRow(
               title = stringResource(R.string.clip_include_subtitles),
               checked = state.includeSubtitles,
@@ -969,8 +964,8 @@ private fun ClipEditorPanel(
       }
 
       if (state.exporting) {
-        Column(verticalArrangement = Arrangement.spacedBy(AppConnectedShapeTokens.spacing)) {
-          PanelConnectedTile(index = 0, itemCount = 2) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          PanelControl {
             Column(
               modifier = Modifier.fillMaxWidth().padding(16.dp),
               verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1093,7 +1088,7 @@ private fun ClipSection(
   title: String,
   content: @Composable ColumnScope.() -> Unit,
 ) {
-  Column(verticalArrangement = Arrangement.spacedBy(AppConnectedShapeTokens.spacing)) {
+  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Text(
       text = title,
       style = MaterialTheme.typography.labelLarge,
@@ -1318,24 +1313,7 @@ private fun ClipSwitchRow(
   enabled: Boolean,
   onCheckedChange: (Boolean) -> Unit,
 ) {
-  Row(
-    modifier =
-      Modifier
-        .fillMaxWidth()
-        .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
-        .heightIn(min = 56.dp)
-        .padding(start = 16.dp, end = 12.dp),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Text(
-      text = title,
-      style = MaterialTheme.typography.bodyLarge,
-      color =
-        if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-      modifier = Modifier.weight(1f),
-    )
-    IconSwitch(checked = checked, onCheckedChange = null, enabled = enabled)
-  }
+  PlaybackSwitchRow(title, checked, enabled, onCheckedChange)
 }
 
 private const val CLIP_NUDGE_SECONDS = 0.1f

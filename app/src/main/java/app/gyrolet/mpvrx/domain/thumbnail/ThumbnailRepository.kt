@@ -19,15 +19,18 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.LruCache
+import app.gyrolet.mpvrx.BuildConfig
 import app.gyrolet.mpvrx.data.network.client.NetworkMimeTypes
 import app.gyrolet.mpvrx.data.network.proxy.NetworkStreamingProxy
 import app.gyrolet.mpvrx.domain.archive.ZipArchiveMedia
 import app.gyrolet.mpvrx.domain.media.model.Video
 import app.gyrolet.mpvrx.domain.network.NetworkConnection
+import app.gyrolet.mpvrx.domain.network.NetworkImageRepository
 import app.gyrolet.mpvrx.preferences.ThumbnailGenerator
 import app.gyrolet.mpvrx.preferences.ThumbnailMode
 import app.gyrolet.mpvrx.repository.NetworkRepository
 import app.gyrolet.mpvrx.ui.player.resolveLocalPath
+import app.gyrolet.mpvrx.utils.media.CueSheet
 import app.gyrolet.mpvrx.utils.memory.BitmapMemoryCache
 import `is`.xyz.mpv.FastThumbnails
 import kotlinx.coroutines.CancellationException
@@ -53,6 +56,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import org.koin.java.KoinJavaComponent
+import java.nio.file.Files
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -66,6 +70,7 @@ import kotlin.math.roundToInt
 
 private const val NETWORK_THUMBNAIL_FAILURE_RETRY_MS = 30_000L
 private const val LOCAL_THUMBNAIL_FAILURE_RETRY_MS = 60_000L
+private const val RESOLVED_PATH_TTL_MS = 60_000L
 private const val AUDIO_ARTWORK_SMALL_TIER_PX = 256
 
 // Audio artwork is cached at the smallest tier that covers the card; larger cards use their own size.
@@ -102,6 +107,9 @@ class ThumbnailRepository(
   private val networkRepository by lazy {
     KoinJavaComponent.get<NetworkRepository>(NetworkRepository::class.java)
   }
+  private val networkImageRepository by lazy {
+    KoinJavaComponent.get<NetworkImageRepository>(NetworkImageRepository::class.java)
+  }
 
   private val memoryCache = BitmapMemoryCache<String>(heapDivisor = 8, maxSizeMiB = 48)
   private val localDiskDir = File(context.filesDir, "thumbnails/local").apply { mkdirs() }
@@ -115,13 +123,22 @@ class ThumbnailRepository(
   // Lets composition reuse keys already computed on worker threads.
   private val resolvedThumbnailKeys = LruCache<String, String>(4096)
 
+  // A thumbnail request builds memory and disk keys, then may check sidecar art or decode.
+  // All those steps used to re-query MediaStore for the same indexed URI.
+  private data class PathVersion(val uri: Uri, val path: String, val size: Long, val modified: Long)
+  private data class ResolvedPath(val path: String, val resolvedAt: Long)
+  private val resolvedContentPaths = LruCache<PathVersion, ResolvedPath>(2048)
+  private val pathResolutionLocks = Array(64) { Any() }
+
   private data class ResolvedMetadata(
     val size: Long,
     val dateModified: Long,
     val duration: Long,
   )
 
-  private val localMetadataCache = ConcurrentHashMap<String, ResolvedMetadata>()
+  private data class MetadataVersion(val source: String, val size: Long, val modified: Long, val duration: Long)
+  private data class CachedMetadata(val metadata: ResolvedMetadata, val resolvedAt: Long)
+  private val localMetadataCache = LruCache<MetadataVersion, CachedMetadata>(2048)
   private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val maxConcurrentFolders = 3
 
@@ -170,7 +187,7 @@ class ThumbnailRepository(
           cacheRevision.value to
             browserPreferences.thumbnailGenerator.get()
         }
-      val key = thumbnailKey(video, widthPx, heightPx, generator)
+      val key = workLimits.cachedReads.withPermit { thumbnailKey(video, widthPx, heightPx, generator) }
       val operationKey = "$key|revision:$revision"
 
       if (isNetworkUrl(video.path) && !isNetworkThumbnailAllowed(video.path)) {
@@ -186,7 +203,7 @@ class ThumbnailRepository(
       val candidate =
         async(start = CoroutineStart.LAZY) {
           if (revision != cacheRevision.value) return@async null
-          getCachedThumbnail(video, widthPx, heightPx, generator)?.let { cached ->
+          readCachedThumbnail(video, widthPx, heightPx, generator, key)?.let { cached ->
             diskCacheLock.read {
               if (revision != cacheRevision.value) return@async null
               synchronized(memoryCache) { memoryCache.put(key, cached) }
@@ -268,6 +285,14 @@ class ThumbnailRepository(
     widthPx: Int,
     heightPx: Int,
     generator: ThumbnailGenerator = browserPreferences.thumbnailGenerator.get(),
+  ): Bitmap? = readCachedThumbnail(video, widthPx, heightPx, generator, null)
+
+  private suspend fun readCachedThumbnail(
+    video: Video,
+    widthPx: Int,
+    heightPx: Int,
+    generator: ThumbnailGenerator,
+    resolvedKey: String?,
   ): Bitmap? =
     withContext(Dispatchers.IO) {
       val revision = diskCacheLock.read { cacheRevision.value }
@@ -277,7 +302,7 @@ class ThumbnailRepository(
         }
 
         // Recheck after acquiring a permit: another request may have populated memory meanwhile.
-        val key = thumbnailKey(video, widthPx, heightPx, generator)
+        val key = resolvedKey ?: thumbnailKey(video, widthPx, heightPx, generator)
         synchronized(memoryCache) {
           memoryCache.get(key)
         }?.let { return@withPermit it }
@@ -327,7 +352,14 @@ class ThumbnailRepository(
 
   /** Cheap cold-start gate for Folder/Tree roots: do not enumerate folder contents
    * when there are no cached thumbnails to display. Call from a worker thread. */
-  fun hasLocalCachedThumbnails(): Boolean = !localDiskDir.list().isNullOrEmpty()
+  fun hasLocalCachedThumbnails(): Boolean =
+    try {
+      Files.newDirectoryStream(localDiskDir.toPath()).use { it.iterator().hasNext() }
+    } catch (_: java.io.IOException) {
+      false
+    } catch (_: java.nio.file.DirectoryIteratorException) {
+      false
+    }
 
   fun getThumbnailFromMemory(
     video: Video,
@@ -338,10 +370,7 @@ class ThumbnailRepository(
       return null
     }
 
-    val key = thumbnailKey(video, widthPx, heightPx)
-    return synchronized(memoryCache) {
-      memoryCache.get(key)
-    }
+    return peekThumbnailFromMemory(video, widthPx, heightPx)
   }
 
   /** Publish the new generator only after the old cache has been removed. */
@@ -363,7 +392,8 @@ class ThumbnailRepository(
       workLimits = WorkLimits(thumbnailParallelism())
       diskVideoBaseKeyCache.clear()
       resolvedThumbnailKeys.evictAll()
-      localMetadataCache.clear()
+      resolvedContentPaths.evictAll()
+      localMetadataCache.evictAll()
       networkThumbnailFailedAt.clear()
       synchronized(localThumbnailFailedAt) { localThumbnailFailedAt.evictAll() }
 
@@ -496,13 +526,13 @@ class ThumbnailRepository(
     width: Int,
     height: Int,
     generator: ThumbnailGenerator = browserPreferences.thumbnailGenerator.get(),
-  ): String =
-    (
+  ): String {
+    val identity = peekIdentity(video, width, height, generator)
+    return (
       "${videoBaseKey(video)}|$width|$height|${thumbnailModeKey()}|${thumbnailQualityKey()}" +
         thumbnailGeneratorCacheKey(video, generator)
-    ).also { key ->
-      resolvedThumbnailKeys.put(peekIdentity(video, width, height, generator), key)
-    }
+    ).also { key -> resolvedThumbnailKeys.put(identity, key) }
+  }
 
   /**
    * Non-blocking peek for composition. Building a key can hit the filesystem or MediaStore, so this
@@ -595,7 +625,31 @@ class ThumbnailRepository(
         } else {
           video.uri
         }
-      val resolved = runCatching { targetUri.resolveLocalPath(context) }.getOrNull()
+      // Only cache provider identities with a known file version. Unknown or changed files
+      // must resolve afresh, and a missing path/permission is never cached as a success.
+      val version =
+        if (video.size > 0L && video.dateModified > 0L) {
+          PathVersion(targetUri, raw, video.size, video.dateModified)
+        } else {
+          null
+        }
+      val resolved =
+        if (version == null) {
+          runCatching { targetUri.resolveLocalPath(context) }.getOrNull()
+        } else {
+          // Requests for the same card can start together. Recheck within a small striped lock
+          // so one URI/version has at most one provider lookup in flight.
+          synchronized(pathResolutionLocks[(version.hashCode() and Int.MAX_VALUE) % pathResolutionLocks.size]) {
+            val cached = resolvedContentPaths.get(version)
+            if (cached != null && SystemClock.elapsedRealtime() - cached.resolvedAt < RESOLVED_PATH_TTL_MS) {
+              cached.path
+            } else {
+              runCatching { targetUri.resolveLocalPath(context) }.getOrNull()?.takeIf(String::isNotBlank)?.also {
+                resolvedContentPaths.put(version, ResolvedPath(it, SystemClock.elapsedRealtime()))
+              }
+            }
+          }
+        }
       if (!resolved.isNullOrBlank()) return resolved
     }
 
@@ -615,7 +669,11 @@ class ThumbnailRepository(
       return ResolvedMetadata(video.size, video.dateModified, video.duration)
     }
 
-    localMetadataCache[source]?.let { return it }
+    val version = MetadataVersion(source, video.size, video.dateModified, video.duration)
+    // A path alone is not a version: an edited/replaced item may reuse it.
+    localMetadataCache.get(version)?.let { cached ->
+      if (SystemClock.elapsedRealtime() - cached.resolvedAt < RESOLVED_PATH_TTL_MS) return cached.metadata
+    }
 
     var size = video.size
     var dateModified = video.dateModified
@@ -666,7 +724,7 @@ class ThumbnailRepository(
       }
 
     val resolved = ResolvedMetadata(size, dateModified, duration)
-    localMetadataCache[source] = resolved
+    localMetadataCache.put(version, CachedMetadata(resolved, SystemClock.elapsedRealtime()))
     return resolved
   }
 
@@ -762,8 +820,12 @@ class ThumbnailRepository(
       }
     }
 
-    generateWithFastThumbnails(video, mode, dimension)?.let {
-      return scaleBitmap(it, widthPx, heightPx)
+    // Play Console reports a process abort inside FFmpeg's format probe. Use
+    // Android's thumbnail paths in the Play build while that native path is investigated.
+    if (!BuildConfig.IS_PLAY_STORE_BUILD) {
+      generateWithFastThumbnails(video, mode, dimension)?.let {
+        return scaleBitmap(it, widthPx, heightPx)
+      }
     }
 
     return extractLocalVideoFrame(video, widthPx, heightPx)
@@ -774,6 +836,9 @@ class ThumbnailRepository(
     maxSize: Int,
   ): Bitmap? {
     val canonicalPath = canonicalLocalPath(video)
+    if (isAudioArtwork(video) && CueSheet.forAudioFile(canonicalPath) != null) {
+      EmbeddedArtworkResolver.decodeAudioSidecar(canonicalPath, maxSize)?.let { return it.scaleToThumbnailMax(maxSize) }
+    }
     // Some Android retrievers reject Matroska attachments or SAF providers. Their failure must
     // not prevent the independent container/sidecar artwork paths from being tried.
     val retrieverArtwork =
@@ -1406,6 +1471,14 @@ class ThumbnailRepository(
       operation.await()
     }
 
+  suspend fun getNetworkAudioArtwork(
+    connectionId: Long,
+    path: String,
+    maxSize: Int,
+  ): Bitmap? =
+    networkImageRepository.getFolderCover(connectionId, path, maxSize)
+      ?: getThumbnailForNetworkSource(connectionId, path, minOf(maxSize, 512), minOf(maxSize, 512))
+
   suspend fun getThumbnailForNetworkSource(
     connectionId: Long,
     path: String,
@@ -1466,15 +1539,20 @@ class ThumbnailRepository(
       networkGenerationSemaphore.withPermit {
         (
           if (connection != null) {
-            extractNetworkVideoFrameViaProxy(
-              path = path,
-              connection = connection,
-              strategy = strategy,
-              targetWidth = widthPx,
-              targetHeight = heightPx,
-              fileSize = fileSize,
-              mimeType = mimeType,
-            )
+            connection
+              .takeIf {
+                app.gyrolet.mpvrx.utils.storage.FileTypeUtils
+                  .isAudioFile(File(path))
+              }?.let { networkImageRepository.getFolderCover(it.id, path, MAX_THUMBNAIL_SIZE) }
+              ?: extractNetworkVideoFrameViaProxy(
+                path = path,
+                connection = connection,
+                strategy = strategy,
+                targetWidth = widthPx,
+                targetHeight = heightPx,
+                fileSize = fileSize,
+                mimeType = mimeType,
+              )
           } else {
             generateFastNetworkThumbnail(path, widthPx, heightPx)
           }
@@ -1615,8 +1693,9 @@ class ThumbnailRepository(
     path: String,
     widthPx: Int,
     heightPx: Int,
-  ): Bitmap? =
-    try {
+  ): Bitmap? {
+    if (BuildConfig.IS_PLAY_STORE_BUILD) return null
+    return try {
       FastThumbnails.generateAsync(
         path,
         10.0,
@@ -1628,6 +1707,7 @@ class ThumbnailRepository(
     } catch (_: Exception) {
       null
     }
+  }
 
   init {
     // Thumbnails cached under the retired quality setting were capped at its size. Replace them

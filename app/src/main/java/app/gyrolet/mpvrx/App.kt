@@ -38,6 +38,7 @@ import app.gyrolet.mpvrx.presentation.crash.AppLogFile
 import app.gyrolet.mpvrx.presentation.crash.AppLogging
 import app.gyrolet.mpvrx.presentation.crash.CrashMonitor
 import app.gyrolet.mpvrx.presentation.crash.LogcatTap
+import app.gyrolet.mpvrx.presentation.crash.UiDiagnostics
 import app.gyrolet.mpvrx.remote.TvInputDispatcher
 import app.gyrolet.mpvrx.remote.TvRemoteServer
 import app.gyrolet.mpvrx.repository.NetworkRepository
@@ -133,6 +134,7 @@ class App :
 
   override fun attachBaseContext(base: android.content.Context) {
     super.attachBaseContext(base)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && Process.isIsolated()) return
     AppLogging.ensureInstalled()
     // Before content providers and onCreate run, so no startup crash escapes the handler. The
     // crash screen's own process keeps the platform handler, so a failing recovery cannot loop.
@@ -142,6 +144,8 @@ class App :
   @OptIn(ExperimentalComposeUiApi::class)
   override fun onCreate() {
     super.onCreate()
+    // Sandboxed child processes cannot open the app's credential-protected preferences.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && Process.isIsolated()) return
     app.gyrolet.mpvrx.utils.device.DevicePerformance
       .init(this)
 
@@ -206,6 +210,7 @@ class App :
         .distinctUntilChanged()
         .collect { LogcatTap.setEnabled(it) }
     }
+    UiDiagnostics.init(this, applicationScope, advancedPreferences)
     registerActivityLifecycleCallbacks(this)
     if (BuildConfig.ENABLE_UPDATE_FEATURE) {
       applicationScope.launch(Dispatchers.IO) {
@@ -372,12 +377,14 @@ class App :
   }
 
   override fun onActivityStarted(activity: Activity) {
+    UiDiagnostics.onActivityStarted(activity.javaClass.simpleName ?: activity.javaClass.name)
     isInForeground = true
     if (activity is PlayerActivity) PlaybackPerformanceTrace.mark("PLAYER_ACTIVITY_STARTED")
     if (startedActivityCount++ == 0) {
       mediaStoreLiveMonitor.start()
       getKoin().get<app.gyrolet.mpvrx.domain.syncplay.SyncplayManager>().onAppForegrounded()
       TvRemoteServer.onAppForeground(this)
+      getKoin().get<app.gyrolet.mpvrx.sync.DeviceSyncManager>().onAppForeground()
       scheduleFastThumbnailWarmupOnce()
       scheduleMetadataMaintenanceOnce()
       scheduleImageCacheCleanupOnce()
@@ -385,12 +392,14 @@ class App :
   }
 
   override fun onActivityStopped(activity: Activity) {
+    UiDiagnostics.onActivityStopped(activity.javaClass.simpleName ?: activity.javaClass.name)
     if (activity is PlayerActivity) PlaybackPerformanceTrace.mark("PLAYER_ACTIVITY_STOPPED")
     startedActivityCount = (startedActivityCount - 1).coerceAtLeast(0)
     if (startedActivityCount == 0 && !activity.isChangingConfigurations) {
       isInForeground = false
       mediaStoreLiveMonitor.stop()
       TvRemoteServer.onAppBackground(this)
+      getKoin().get<app.gyrolet.mpvrx.sync.DeviceSyncManager>().onAppBackground()
       pauseVideoWhenBackgroundPlaybackDisabled(activity)
       getKoin().get<app.gyrolet.mpvrx.domain.syncplay.SyncplayManager>().onAppBackgrounded()
       scheduleSettingsAutoBackup()
@@ -452,6 +461,7 @@ class App :
   }
 
   override fun onActivityResumed(activity: Activity) {
+    UiDiagnostics.onActivityResumed(activity.javaClass.simpleName ?: activity.javaClass.name)
     TvInputDispatcher.onActivityResumed(activity)
     if (BuildConfig.ENABLE_UPDATE_FEATURE) {
       applicationScope.launch(Dispatchers.IO) {
@@ -484,6 +494,7 @@ class App :
   }
 
   override fun onActivityPaused(activity: Activity) {
+    UiDiagnostics.onActivityPaused(activity.javaClass.simpleName ?: activity.javaClass.name)
     TvInputDispatcher.onActivityPaused(activity)
   }
 

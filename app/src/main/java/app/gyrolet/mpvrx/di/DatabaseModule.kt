@@ -28,6 +28,10 @@ import app.gyrolet.mpvrx.domain.playbackstate.repository.PlaybackStateRepository
 import app.gyrolet.mpvrx.domain.recentlyplayed.repository.RecentlyPlayedRepository
 import app.gyrolet.mpvrx.domain.thumbnail.ThumbnailRepository
 import app.gyrolet.mpvrx.repository.WatchStatsRepository
+import app.gyrolet.mpvrx.sync.DeviceSyncEngine
+import app.gyrolet.mpvrx.sync.DeviceSyncManager
+import app.gyrolet.mpvrx.sync.DeviceSyncStore
+import app.gyrolet.mpvrx.sync.SyncSettingsTracker
 import kotlinx.serialization.json.Json
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.module.dsl.singleOf
@@ -1097,6 +1101,25 @@ val MIGRATION_33_34 =
     }
   }
 
+/**
+ * Manual subtitle selection, schema side. PlaybackStateEntity gains the subtitle counterpart
+ * of the manual audio record: hasManualSubtitleSelection/manualSid/manualSecondarySid record
+ * a hand-made primary+secondary subtitle choice (see the entity). Existing rows default to
+ * "no manual record": a saved sid from before this fix was whatever track happened to be
+ * playing at exit (the automatic preferred-language selection overwrote hand-made picks on
+ * the next open), so it must not be promoted to a manual selection. The legacy sid columns
+ * are still restored exactly as before; only a hand-made pick is protected from the
+ * automatic re-selection.
+ */
+val MIGRATION_34_35 =
+  object : Migration(34, 35) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+      db.execSQL("ALTER TABLE `PlaybackStateEntity` ADD COLUMN `hasManualSubtitleSelection` INTEGER NOT NULL DEFAULT 0")
+      db.execSQL("ALTER TABLE `PlaybackStateEntity` ADD COLUMN `manualSid` INTEGER NOT NULL DEFAULT -1")
+      db.execSQL("ALTER TABLE `PlaybackStateEntity` ADD COLUMN `manualSecondarySid` INTEGER NOT NULL DEFAULT -1")
+    }
+  }
+
 val MIGRATION_24_25 =
   object : Migration(24, 25) {
     override fun migrate(db: SupportSQLiteDatabase) {
@@ -1171,6 +1194,7 @@ val DatabaseModule =
           MIGRATION_31_34,
           MIGRATION_32_34,
           MIGRATION_33_34,
+          MIGRATION_34_35,
         ).build()
     }
 
@@ -1215,6 +1239,14 @@ val DatabaseModule =
     single {
       NetworkCredentialCipher(AndroidNetworkCredentialKey::getOrCreate)
     }
+
+    single { DeviceSyncStore(androidContext()) }
+
+    single { SyncSettingsTracker(androidContext(), get()) }
+
+    single { DeviceSyncEngine(androidContext(), get(), get(), get(), get(), get(), get()) }
+
+    single { DeviceSyncManager(androidContext(), get(), get(), get()) }
 
     single {
       XtreamClient(

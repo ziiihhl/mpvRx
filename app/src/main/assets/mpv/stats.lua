@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: GPL-2.0-or-later
 -- mpv master after v0.42.0: https://github.com/mpv-player/mpv/blob/d11ffba253def00b5172c4b8b47e6b2eb765cae1/player/lua/stats.lua
--- FongMi additions: https://github.com/FongMi/mpv/blob/f9e2f9a24b49bf4a899017f3a6061e13e94b1898/player/lua/stats.lua
+-- FongMi additions: https://github.com/FongMi/mpv/blob/89fd62b025ea20813a190be6d42fef1a1910f8a4/player/lua/stats.lua
 -- mpvRx adds explicit page selection and acknowledged console/overlay coordination.
 -- Display some stats.
 --
@@ -1272,7 +1272,7 @@ local function append_hdr(s, hdr, video_out)
 end
 
 
-local function append_img_params(s, r, ro)
+local function append_img_params(s, r, ro, format_prefix)
     if not r then
         return
     end
@@ -1289,7 +1289,7 @@ local function append_img_params(s, r, ro)
     r = ro or r
 
     local pixel_format = r["hw-pixelformat"] or r["pixelformat"]
-    append(s, pixel_format, {prefix=label("Format:")})
+    append(s, pixel_format, {prefix=format_prefix and label(format_prefix) or label("Format:")})
     append(s, r["colorlevels"], {prefix=label("Levels:"), nl="", indent=indent})
     if r["chroma-location"] and r["chroma-location"] ~= "unknown" then
         append(s, r["chroma-location"], {prefix=label("Chroma Loc:"), nl="", indent=indent})
@@ -1391,10 +1391,164 @@ local function add_video_out(s)
         return
     end
 
-    append_img_params(s, r)
+    append_img_params(s, r, nil, "Render Target:")
     append_hdr(s, r, true)
 end
 
+
+local function append_dolby_vision(s, track)
+    if not track then
+        return
+    end
+    local profile = track["dolby-vision-profile"]
+    local source = track["source-dolby-vision-profile"] or profile
+    local fel = mp.get_property_native("dolby-vision-fel-info")
+    local p81 = mp.get_property_native("dolby-vision-fel-p81-active")
+    if not source and not fel then
+        return
+    end
+
+    local route
+    if fel then
+        route = "P7 FEL · Dual MediaCodec + Vulkan"
+    elseif track["dolby-vision-hdr10plus-conversion"] then
+        route = format("P%s → HDR10+ conversion", source == 8 and "8.1" or tostring(source or "?"))
+    elseif p81 or (source == 7 and profile == 8) then
+        route = "P7 → P8.1"
+    elseif source == 7 and not profile then
+        route = "P7 → HDR10 (BL)"
+    else
+        route = format("P%d", source)
+        if track.decoder and mp.get_property_native("vo-configured") and
+            mp.get_property("current-vo") == "mediacodec_embed" then
+            route = route .. " Native (MediaCodec)"
+        end
+    end
+    append(s, route, {prefix=label("Dolby Vision:")})
+    local fallback = p81 and tr("Waiting for a matching enhancement frame") or
+                     mp.get_property("dolby-vision-fel-fallback-reason")
+    if fallback and source == 7 and not fel then
+        append(s, fallback, {prefix=label("FEL Fallback:")})
+    end
+    if fel then
+        append(s, fel["bl-decoder"], {prefix=label("BL Decoder:")})
+        append(s, fel["el-decoder"], {prefix=label("EL Decoder:")})
+        append(s, fel["rendered-frames"], {prefix=label("FEL Frames:")})
+    end
+end
+
+
+local function append_decoder_output(s)
+    local params = mp.get_property_native("video-dec-params")
+    if not params then
+        return
+    end
+    local fields = {}
+    for _, value in ipairs({params["hw-pixelformat"] or params["pixelformat"] or "",
+                            params.primaries or "", params.gamma or "", params.colorlevels or ""}) do
+        if value ~= "" and value ~= "unknown" then
+            fields[#fields + 1] = value
+        end
+    end
+    if #fields > 0 then
+        append(s, table.concat(fields, " / "), {prefix=label("Decoder Output:")})
+    end
+end
+
+
+local function append_decoder(s, track)
+    if track then
+        append(s, track["decoder-component"] or track["decoder"], {prefix=label("Decoder:")})
+    end
+end
+
+
+-- GPU utilization comes only from readable kernel counters. Render-pass time
+-- is not a utilization percentage, and unavailable data must not be shown.
+-- KGSL exposes a busy/total snapshot (the driver periodically resets it).
+local gpu_nodes = {
+    {"/sys/class/kgsl/kgsl-3d0/gpubusy", "ratio"},
+    {"/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage", "percent"},
+    {"/sys/class/misc/mali0/device/utilisation", "percent"},
+    {"/sys/class/devfreq/gpufreq/load", "load"},
+    {"/sys/class/devfreq/mali/load", "load"},
+    {"/sys/kernel/gpu/gpu_busy", "percent"},
+    {"/sys/class/drm/card0/device/gpu_busy_percent", "percent"},
+}
+local gpu_node, gpu_retry_at = nil, 0
+
+local function parse_gpu_load(raw, kind)
+    if type(raw) ~= "string" then return nil end
+    if kind == "ratio" then
+        local busy, total = raw:match("^%s*(%d+)%s+(%d+)%s*$")
+        busy, total = tonumber(busy), tonumber(total)
+        if busy and total and total > 0 and total < math.huge and busy <= total then
+            return busy / total * 100
+        end
+        return nil
+    end
+    local value = raw:match("^%s*(%d+%.?%d*)%s*%%?%s*$")
+    if not value and kind == "load" then
+        -- Some devfreq drivers append the clock, e.g. 45@800000000Hz.
+        value = raw:match("^%s*(%d+%.?%d*)%s*@%s*%d+%s*Hz%s*$")
+    end
+    value = tonumber(value)
+    if value and value >= 0 and value <= 100 then return value end
+    return nil
+end
+
+local function read_gpu_load(node)
+    local file = io.open(node[1], "r")
+    if not file then return nil end
+    local raw = file:read("*l")
+    file:close()
+    return parse_gpu_load(raw, node[2])
+end
+
+local function read_gpu_usage()
+    if gpu_node then
+        local value = read_gpu_load(gpu_node)
+        if value ~= nil then return value end
+        -- Do not retain stale values if access disappears or the GPU sleeps.
+        gpu_node = nil
+        gpu_retry_at = 0
+    end
+
+    local now = mp.get_time()
+    if now < gpu_retry_at then return nil end
+    gpu_retry_at = now + 10
+
+    local function probe(node)
+        local value = read_gpu_load(node)
+        if value ~= nil then
+            gpu_node = node
+            return value
+        end
+    end
+    for _, node in ipairs(gpu_nodes) do
+        local value = probe(node)
+        if value ~= nil then return value end
+    end
+
+    -- Vendor devfreq devices often have address-prefixed GPU directory names.
+    for _, name in ipairs(utils.readdir("/sys/class/devfreq", "dirs") or {}) do
+        local lower = name:lower()
+        if lower:find("gpu", 1, true) or lower:find("mali", 1, true)
+                or lower:find("kgsl", 1, true) then
+            local value = probe({"/sys/class/devfreq/" .. name .. "/load", "load"})
+            if value ~= nil then return value end
+        end
+    end
+    return nil
+end
+
+local function append_gpu(s)
+    -- Only sample during page-one rendering; no background timer or shell calls.
+    local value = read_gpu_usage()
+    if value ~= nil then
+        append(s, format("%d%%", math.floor(value + 0.5)), {prefix=label("GPU load:")})
+    end
+end
 
 local function add_video(s)
     local r = mp.get_property_native("video-params")
@@ -1413,14 +1567,13 @@ local function add_video(s)
     if track and append(s, track["codec-desc"], {prefix_sep="", nl="", indent=""}) then
         append(s, track["codec-profile"], {prefix="[", nl="", indent=" ", prefix_sep="",
                no_prefix_markup=true, suffix="]"})
-        if track["codec"] ~= track["decoder"] then
-            append(s, track["decoder"], {prefix="[", nl="", indent=" ", prefix_sep="",
-                   no_prefix_markup=true, suffix="]"})
-        end
         append_property(s, "hwdec-current", {prefix="HW:", nl="",
                         indent=o.prefix_sep .. o.prefix_sep,
                         no_prefix_markup=false, suffix=""}, {no=true, [""]=true}, true)
     end
+    append_decoder(s, track)
+    append_dolby_vision(s, track)
+    append_decoder_output(s)
     local has_prefix = false
     if o.show_frame_info then
         if append_property(s, "estimated-frame-number", {prefix=label("Frame:")}) then
@@ -1465,7 +1618,9 @@ local function add_video(s)
     append_img_params(s, r, ro)
     append_hdr(s, ro)
     append_property(s, "video-bitrate", {prefix=label("Bitrate:")})
+    append_gpu(s)
     append_filters(s, "vf", label("Filters:"))
+    return true
 end
 
 
@@ -1527,10 +1682,6 @@ local function add_audio(s)
         append(s, track["codec-desc"], {prefix_sep="", nl="", indent=""})
         append(s, track["codec-profile"], {prefix="[", nl="", indent=" ", prefix_sep="",
                no_prefix_markup=true, suffix="]"})
-        if track["codec"] ~= track["decoder"] then
-            append(s, track["decoder"], {prefix="[", nl="", indent=" ", prefix_sep="",
-                   no_prefix_markup=true, suffix="]"})
-        end
     end
     append_property(s, "current-ao", {prefix="AO:", nl="",
                                       indent=o.prefix_sep .. o.prefix_sep})
@@ -1550,6 +1701,7 @@ local function add_audio(s)
             append(s, tr("Passthrough output initialization failed"), {prefix=label("Fallback:")})
         end
     end
+    append_decoder(s, track)
     local dev = append_property(s, "audio-device", {prefix=label("Device:")})
     local ao_mute = mp.get_property_native("ao-mute") and " " .. label("(Muted)") or ""
     append_property(s, "ao-volume", {prefix=label("AO Volume:"), suffix="%" .. ao_mute,
@@ -1639,7 +1791,7 @@ local function default_stats(_, plain_text)
     add_header(stats)
     add_file(stats, true, false)
     add_video_out(stats)
-    add_video(stats)
+    if not add_video(stats) then append_gpu(stats) end
     add_motion(stats)
     add_audio(stats)
     return finalize_page({}, stats, false, plain_text)
@@ -1777,7 +1929,7 @@ local function add_track(c, t, i)
                                                nl="", indent=o.prefix_sep})
     end
     if t["dolby-vision-profile"] or t["dolby-vision-level"] then
-        append(c, "", {prefix="Dolby Vision:"})
+        append(c, "", {prefix=label("Dolby Vision:")})
         append(c, t["dolby-vision-profile"], {prefix=label("Profile:"), nl="", indent=""})
         append(c, t["dolby-vision-level"], {prefix=label("Level:"), nl="",
                                             indent=t["dolby-vision-profile"] and

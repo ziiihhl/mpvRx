@@ -36,6 +36,12 @@
   <string name="stats_lua_resolution">Auflösung:</string>
   <string name="stats_lua_output_resolution">Ausgabeauflösung:</string>
   <string name="stats_lua_format">Format:</string>
+  <string name="stats_lua_render_target">Render-Ziel:</string>
+  <string name="stats_lua_dolby_vision">Dolby Vision:</string>
+  <string name="stats_lua_bl_decoder">BL-Decoder:</string>
+  <string name="stats_lua_el_decoder">EL-Decoder:</string>
+  <string name="stats_lua_fel_frames">FEL-Frames:</string>
+  <string name="stats_lua_decoder_output">Decoder-Ausgabe:</string>
   <string name="stats_lua_levels">Pegel:</string>
   <string name="stats_lua_chroma_loc">Chroma-Position:</string>
   <string name="stats_lua_colormatrix">Farbmatrix:</string>
@@ -57,6 +63,7 @@
   <string name="stats_lua_timecode" formatted="false">%s-Zeitcode:</string>
   <string name="stats_lua_estimated_smpte">Geschätzter SMPTE</string>
   <string name="stats_lua_bitrate">Bitrate:</string>
+  <string name="stats_lua_gpu_load">GPU-Auslastung:</string>
   <string name="stats_lua_filters">Filter:</string>
   <string name="stats_lua_target_fps" formatted="false">Ziel: %d fps</string>
   <string name="stats_lua_s_synthesis_s" formatted="false">%.1f/s, Synthese %.1f/s</string>

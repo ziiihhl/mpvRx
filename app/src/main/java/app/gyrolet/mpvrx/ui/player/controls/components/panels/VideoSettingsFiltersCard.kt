@@ -38,6 +38,8 @@ import app.gyrolet.mpvrx.ui.player.VideoFilters
 import app.gyrolet.mpvrx.ui.player.controls.CARDS_MAX_WIDTH
 import app.gyrolet.mpvrx.ui.player.controls.panelCardsColors
 import app.gyrolet.mpvrx.ui.theme.AppConnectedShapeTokens
+import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
+import app.gyrolet.mpvrx.ui.theme.connectedShape
 import app.gyrolet.mpvrx.ui.theme.spacing
 import app.gyrolet.mpvrx.ui.utils.currentMpvConfigOverrideOptions
 import me.zhanghai.compose.preference.FooterPreference
@@ -84,7 +86,7 @@ fun VideoSettingsFiltersCard(
 
         VideoFilters.entries.forEachIndexed { index, filter ->
           val value by filter.preference(decoderPreferences).collectAsState()
-          PanelConnectedTile(index = index, itemCount = VideoFilters.entries.size) {
+          PanelControl(shape = connectedShape(index, VideoFilters.entries.size, ConnectedLayout.Vertical)) {
             SliderItem(
               label = stringResource(filter.titleRes),
               value = value,

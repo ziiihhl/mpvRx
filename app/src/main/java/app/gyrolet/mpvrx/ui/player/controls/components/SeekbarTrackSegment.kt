@@ -9,10 +9,157 @@
 
 package app.gyrolet.mpvrx.ui.player.controls.components
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import app.gyrolet.mpvrx.ui.player.SkipSegment
+import kotlin.math.round
+
 internal data class SeekbarTrackSegment(
   val start: Float,
   val end: Float,
 )
+
+internal data class SeekbarSkipSpan(
+  val startFraction: Float,
+  val endFraction: Float,
+  val playedColor: Color,
+  val bufferedColor: Color,
+  val unplayedColor: Color,
+)
+
+internal data class ResolvedSeekbarSkipSpan(
+  val startPx: Float,
+  val endPx: Float,
+  val playedColor: Color,
+  val bufferedColor: Color,
+  val unplayedColor: Color,
+)
+
+internal fun buildSeekbarSkipSpans(
+  skipSegments: List<SkipSegment>,
+  duration: Float,
+): List<SeekbarSkipSpan> {
+  if (duration <= 0f || skipSegments.isEmpty()) return emptyList()
+  val durationDouble = duration.toDouble()
+  return skipSegments
+    .asSequence()
+    .filter { it.isValid && it.startSeconds.isFinite() && it.endSeconds.isFinite() }
+    .mapNotNull { segment ->
+      val start = (segment.startSeconds / durationDouble).toFloat().coerceIn(0f, 1f)
+      val end = (segment.endSeconds / durationDouble).toFloat().coerceIn(start, 1f)
+      if (end <= start) return@mapNotNull null
+      val accent = segment.type.accentColor
+      // A cache boundary inside a marker must not look like another chapter.
+      val pending = lerp(Color.Black, accent, 0.63f)
+      SeekbarSkipSpan(
+        startFraction = start,
+        endFraction = end,
+        playedColor = accent,
+        bufferedColor = pending,
+        unplayedColor = pending,
+      )
+    }.sortedBy(SeekbarSkipSpan::startFraction)
+    .toList()
+}
+
+internal fun resolveSeekbarSkipSpans(
+  skipSpans: List<SeekbarSkipSpan>,
+  trackWidth: Float,
+  minWidthPx: Float,
+): List<ResolvedSeekbarSkipSpan> {
+  if (trackWidth <= 0f || skipSpans.isEmpty()) return emptyList()
+  val clampedMinWidth = minWidthPx.coerceIn(0f, trackWidth)
+  val resolved = ArrayList<ResolvedSeekbarSkipSpan>(skipSpans.size)
+  var cursorPx = 0f
+  for (i in skipSpans.indices) {
+    val span = skipSpans[i]
+    val rawStart = span.startFraction * trackWidth
+    val rawEnd = span.endFraction * trackWidth
+    val width = maxOf(rawEnd - rawStart, clampedMinWidth)
+    val startPx = rawStart.coerceIn(0f, (trackWidth - width).coerceAtLeast(0f))
+    val endPx = (startPx + width).coerceAtMost(trackWidth)
+    val clampedStart = maxOf(startPx, cursorPx)
+    if (endPx - clampedStart > 0.5f) {
+      resolved +=
+        ResolvedSeekbarSkipSpan(
+          startPx = clampedStart,
+          endPx = endPx,
+          playedColor = span.playedColor,
+          bufferedColor = span.bufferedColor,
+          unplayedColor = span.unplayedColor,
+        )
+      cursorPx = endPx
+    }
+  }
+  return resolved
+}
+
+internal fun hasSkipSpanOverlap(
+  rangeStart: Float,
+  rangeEnd: Float,
+  skipSpans: List<ResolvedSeekbarSkipSpan>,
+): Boolean {
+  for (i in skipSpans.indices) {
+    val span = skipSpans[i]
+    if (span.endPx <= rangeStart) continue
+    if (span.startPx >= rangeEnd) break
+    return true
+  }
+  return false
+}
+
+private fun snapInternalBoundary(
+  x: Float,
+  rangeStart: Float,
+  rangeEnd: Float,
+): Float {
+  val snapped = round(x).coerceIn(rangeStart, rangeEnd)
+  return when {
+    snapped - rangeStart < 0.5f -> rangeStart
+    rangeEnd - snapped < 0.5f -> rangeEnd
+    else -> snapped
+  }
+}
+
+/**
+ * Splits `[rangeStart, rangeEnd]` into contiguous normal and skip-colored sub-ranges.
+ * Internal color transitions are snapped to integer pixel boundaries so adjacent
+ * rectangles or clipped wave strokes meet without sub-pixel alpha seams.
+ */
+internal inline fun forEachColoredSubRange(
+  rangeStart: Float,
+  rangeEnd: Float,
+  skipSpans: List<ResolvedSeekbarSkipSpan>,
+  normalColor: Color,
+  pickSkipColor: (ResolvedSeekbarSkipSpan) -> Color,
+  block: (startX: Float, endX: Float, color: Color) -> Unit,
+) {
+  if (rangeEnd <= rangeStart) return
+  if (skipSpans.isEmpty()) {
+    block(rangeStart, rangeEnd, normalColor)
+    return
+  }
+
+  var cursor = rangeStart
+  for (i in skipSpans.indices) {
+    val span = skipSpans[i]
+    if (span.endPx <= cursor) continue
+    if (span.startPx >= rangeEnd) break
+
+    val spanStart = snapInternalBoundary(maxOf(span.startPx, cursor), rangeStart, rangeEnd)
+    val spanEnd = snapInternalBoundary(minOf(span.endPx, rangeEnd), rangeStart, rangeEnd)
+    if (spanStart > cursor) {
+      block(cursor, spanStart, normalColor)
+    }
+    if (spanEnd > spanStart) {
+      block(spanStart, spanEnd, pickSkipColor(span))
+      cursor = spanEnd
+    }
+  }
+  if (cursor < rangeEnd) {
+    block(cursor, rangeEnd, normalColor)
+  }
+}
 
 /**
  * Splits a track around chapter boundaries and any extra visual gaps, merging

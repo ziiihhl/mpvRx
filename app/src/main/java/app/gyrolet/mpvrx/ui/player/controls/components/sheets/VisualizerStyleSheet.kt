@@ -22,6 +22,8 @@ import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.preferences.AudioVisualizerStyle
 import app.gyrolet.mpvrx.presentation.components.PlayerSheet
 import app.gyrolet.mpvrx.ui.theme.AppConnectedShapeTokens
+import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
+import app.gyrolet.mpvrx.ui.theme.connectedShape
 
 @Composable
 fun VisualizerStyleSheet(
@@ -38,14 +40,13 @@ fun VisualizerStyleSheet(
     ) {
       itemsIndexed(AudioVisualizerStyle.entries, key = { _, style -> style.name }) { index, style ->
         AudioTrackRow(
+          shape = connectedShape(index, AudioVisualizerStyle.entries.size, ConnectedLayout.Vertical),
           title = stringResource(style.title),
           isSelected = selectedStyle == style,
           onClick = {
             onSelectStyle(style)
             onDismissRequest()
           },
-          groupIndex = index,
-          groupSize = AudioVisualizerStyle.entries.size,
         )
       }
     }
