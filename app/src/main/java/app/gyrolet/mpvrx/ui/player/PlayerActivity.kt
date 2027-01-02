@@ -4782,13 +4782,17 @@ class PlayerActivity :
         hasEnabledSubtitleExtra = hasSubsToEnable,
       )
 
+    val expectedGeneration = PlaybackSession.state.value.generation
+    val extraHeaders = PlaybackHttpHeaders.fromFlatPairs(extras.getStringArray("headers"))
+
     intentSubtitleJob?.cancel()
     intentSubtitleJob =
       lifecycleScope.launch(Dispatchers.IO) {
-        for (entry in subtitleEntries) {
-          if (!isActive || !canIssueMpvCommands()) break
+        subtitleEntries.forEachIndexed { entryIndex, entry ->
+          if (!isActive || !canIssueMpvCommands()) return@launch
+          if (expectedGeneration > 0L && PlaybackSession.state.value.generation != expectedGeneration) return@launch
           val suburi = entry.value
-          val subfile = suburi.resolveUri(this@PlayerActivity) ?: continue
+          val resolvedSubfile = suburi.resolveUri(this@PlayerActivity) ?: return@forEachIndexed
           val flag = if (entry.select) "select" else "auto"
           val title =
             if (entry.metadataIndex >= 0) {
@@ -4812,25 +4816,125 @@ class PlayerActivity :
             }
           val displayTitle = title ?: language
 
-          withContext(Dispatchers.Main.immediate) {
-            if (!canIssueMpvCommands()) return@withContext
+          val subfile =
+            if (resolvedSubfile.startsWith("http://", ignoreCase = true) ||
+              resolvedSubfile.startsWith("https://", ignoreCase = true)
+            ) {
+              downloadRemoteIntentSubtitle(
+                url = resolvedSubfile,
+                headers = extraHeaders,
+                index = entryIndex,
+              ) ?: return@forEachIndexed
+            } else {
+              resolvedSubfile
+            }
 
-            Log.v(TAG, "Adding subtitles from intent extras: $subfile")
-            // track-list is read-only in mpv, so title/lang travel inside sub-add itself.
-            runCatching {
+          if (!isActive || !canIssueMpvCommands()) return@launch
+          if (expectedGeneration > 0L && PlaybackSession.state.value.generation != expectedGeneration) return@launch
+
+          Log.v(TAG, "Adding subtitles from intent extras: $resolvedSubfile (local=${subfile != resolvedSubfile})")
+          // track-list is read-only in mpv, so title/lang travel inside sub-add itself.
+          // Stay on Dispatchers.IO so sub-add never blocks the Android UI thread; PlaybackSession
+          // serializes native access via nativeLock.
+          runCatching {
+            val commandArgs =
               when {
                 displayTitle != null && language != null ->
-                  PlaybackSession.command("sub-add", subfile, flag, displayTitle, language)
-                displayTitle != null -> PlaybackSession.command("sub-add", subfile, flag, displayTitle)
-                else -> PlaybackSession.command("sub-add", subfile, flag)
+                  arrayOf("sub-add", subfile, flag, displayTitle, language)
+                displayTitle != null -> arrayOf("sub-add", subfile, flag, displayTitle)
+                else -> arrayOf("sub-add", subfile, flag)
               }
-            }.onFailure { error ->
-              Log.w(TAG, "Failed to add subtitle from intent extras: $subfile", error)
+            if (expectedGeneration > 0L) {
+              PlaybackSession.commandForGeneration(expectedGeneration, *commandArgs)
+            } else {
+              PlaybackSession.command(*commandArgs)
             }
+          }.onFailure { error ->
+            Log.w(TAG, "Failed to add subtitle from intent extras: $resolvedSubfile", error)
           }
         }
       }
   }
+
+  private fun downloadRemoteIntentSubtitle(
+    url: String,
+    headers: Map<String, String>,
+    index: Int,
+  ): String? =
+    runCatching {
+      val cacheRoot = File(cacheDir, "intent-subs").apply { mkdirs() }
+      val cutoffMs = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(2)
+      cacheRoot.listFiles()?.forEach { old ->
+        if (old.isFile && old.lastModified() < cutoffMs) {
+          old.delete()
+        }
+      }
+
+      val rawPath = runCatching { Uri.parse(url).path.orEmpty() }.getOrDefault("")
+      val rawExt = rawPath.substringAfterLast('.', "").lowercase()
+      val ext =
+        when (rawExt) {
+          "subrip", "srt" -> "srt"
+          "ass", "ssa", "vtt", "sup", "sub", "smi", "lrc", "ttml" -> rawExt
+          "webvtt" -> "vtt"
+          "pgs" -> "sup"
+          "sami" -> "smi"
+          "dfxp" -> "ttml"
+          else -> "srt"
+        }
+
+      val requestBuilder =
+        okhttp3.Request
+          .Builder()
+          .url(url)
+          .get()
+      headers.forEach { (key, value) ->
+        if (key.isNotBlank() && value.isNotBlank()) {
+          requestBuilder.header(key, value)
+        }
+      }
+
+      val client =
+        networkHttpClient
+          .newBuilder()
+          .connectTimeout(10, TimeUnit.SECONDS)
+          .readTimeout(25, TimeUnit.SECONDS)
+          .build()
+
+      client.newCall(requestBuilder.build()).execute().use { response ->
+        if (!response.isSuccessful) {
+          Log.w(TAG, "Remote subtitle HTTP ${response.code} for intent extra: $url")
+          return null
+        }
+        val body = response.body
+        val target = File(cacheRoot, "sub_${System.currentTimeMillis()}_$index.$ext")
+        val maxBytes = 32L * 1024L * 1024L
+        var total = 0L
+        body.byteStream().use { input ->
+          target.outputStream().use { output ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+              val read = input.read(buf)
+              if (read <= 0) break
+              total += read
+              if (total > maxBytes) {
+                target.delete()
+                Log.w(TAG, "Remote subtitle exceeded size limit ($maxBytes bytes): $url")
+                return null
+              }
+              output.write(buf, 0, read)
+            }
+          }
+        }
+        if (total == 0L) {
+          target.delete()
+          return null
+        }
+        target.absolutePath
+      }
+    }.onFailure { error ->
+      Log.w(TAG, "Failed to download remote subtitle from intent extras: $url", error)
+    }.getOrNull()
 
   private fun extractSubtitleUriList(
     extras: Bundle,

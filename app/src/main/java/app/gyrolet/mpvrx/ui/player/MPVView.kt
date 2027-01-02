@@ -1074,9 +1074,8 @@ class MPVView(
       // Auto-detect font provider (system fonts, embedded fonts, etc.)
       add("sub-font-provider" to "auto")
       add("sub-vsfilter-bidi-compat" to if (subtitlesPreferences.forceRtlSubtitles.get()) "yes" else "no")
-      add("sub-ass-force-style" to "")
-      add("sub-ass-vsfilter-aspect-compat" to "yes")
-      add("sub-ass-vsfilter-blur-compat" to "yes")
+      add("sub-ass-style-overrides" to "")
+      add("sub-ass-use-video-data" to "all")
       val removeHI = if (subtitlesPreferences.removeHI.get()) "yes" else "no"
       add("sub-filter-sdh" to removeHI)
       add("sub-filter-sdh-harder" to removeHI)

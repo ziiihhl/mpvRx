@@ -180,60 +180,58 @@ object SubtitleOps : KoinComponent {
 
       Log.d(TAG, "Found ${subtitles.size} subtitle file(s)")
 
-      // Load subtitles via proxy
-      // Dispatch JNI calls to the Main thread to prevent concurrent JNI usage/crashes.
-      withContext(Dispatchers.Main) {
-        subtitles.forEachIndexed { index, subtitle ->
-          var registeredProxyUrl: String? = null
-          try {
-            currentCoroutineContext().ensureActive()
-            if (!isGenerationCurrent(expectedGeneration)) return@forEachIndexed
-            // Extract just the filename without path for display
-            // Handle both forward slashes and backslashes
-            val displayName =
-              subtitle.name
-                .substringAfterLast('/')
-                .substringAfterLast('\\')
-                .takeIf { it.isNotBlank() } ?: subtitle.name
+      // Load subtitles via proxy on Dispatchers.IO so slow network subtitles never block Main;
+      // PlaybackSession serializes native calls under nativeLock.
+      subtitles.forEachIndexed { index, subtitle ->
+        var registeredProxyUrl: String? = null
+        try {
+          currentCoroutineContext().ensureActive()
+          if (!isGenerationCurrent(expectedGeneration)) return@forEachIndexed
+          // Extract just the filename without path for display
+          // Handle both forward slashes and backslashes
+          val displayName =
+            subtitle.name
+              .substringAfterLast('/')
+              .substringAfterLast('\\')
+              .takeIf { it.isNotBlank() } ?: subtitle.name
 
-            Log.d(
-              TAG,
-              "Processing subtitle - name: '${subtitle.name}', displayName: '$displayName', path: '${subtitle.path}'",
-            )
+          Log.d(
+            TAG,
+            "Processing subtitle - name: '${subtitle.name}', displayName: '$displayName', path: '${subtitle.path}'",
+          )
 
-            val proxyUrl =
-              PlaybackSession.registerAuxiliaryNetworkStream(
-                connectionId = connection.id,
-                filePath = subtitle.path,
-                fileSize = subtitle.size,
-                mimeType = "text/plain",
-                expectedGeneration = expectedGeneration,
-              ) ?: return@forEachIndexed
-            registeredProxyUrl = proxyUrl
+          val proxyUrl =
+            PlaybackSession.registerAuxiliaryNetworkStream(
+              connectionId = connection.id,
+              filePath = subtitle.path,
+              fileSize = subtitle.size,
+              mimeType = "text/plain",
+              expectedGeneration = expectedGeneration,
+            ) ?: return@forEachIndexed
+          registeredProxyUrl = proxyUrl
 
-            // Keep tracks available while respecting the user's current subtitle-off state.
-            val flag = if (index == 0 && selectFirst) "select" else "auto"
-            val added =
-              expectedGeneration?.let { generation ->
-                PlaybackSession.commandForGeneration(generation, "sub-add", proxyUrl, flag, displayName)
-              } ?: run {
-                PlaybackSession.command("sub-add", proxyUrl, flag, displayName)
-                true
-              }
-            if (!added) {
-              PlaybackSession.unregisterAuxiliaryNetworkStream(proxyUrl)
-              registeredProxyUrl = null
-              return@forEachIndexed
+          // Keep tracks available while respecting the user's current subtitle-off state.
+          val flag = if (index == 0 && selectFirst) "select" else "auto"
+          val added =
+            expectedGeneration?.let { generation ->
+              PlaybackSession.commandForGeneration(generation, "sub-add", proxyUrl, flag, displayName)
+            } ?: run {
+              PlaybackSession.command("sub-add", proxyUrl, flag, displayName)
+              true
             }
-            Log.d(TAG, "Loaded network subtitle: '$displayName' via proxy (flag=$flag)")
+          if (!added) {
+            PlaybackSession.unregisterAuxiliaryNetworkStream(proxyUrl)
             registeredProxyUrl = null
-          } catch (cancellation: CancellationException) {
-            registeredProxyUrl?.let(PlaybackSession::unregisterAuxiliaryNetworkStream)
-            throw cancellation
-          } catch (e: Exception) {
-            registeredProxyUrl?.let(PlaybackSession::unregisterAuxiliaryNetworkStream)
-            Log.e(TAG, "Failed to load subtitle ${subtitle.name}: ${e.message}", e)
+            return@forEachIndexed
           }
+          Log.d(TAG, "Loaded network subtitle: '$displayName' via proxy (flag=$flag)")
+          registeredProxyUrl = null
+        } catch (cancellation: CancellationException) {
+          registeredProxyUrl?.let(PlaybackSession::unregisterAuxiliaryNetworkStream)
+          throw cancellation
+        } catch (e: Exception) {
+          registeredProxyUrl?.let(PlaybackSession::unregisterAuxiliaryNetworkStream)
+          Log.e(TAG, "Failed to load subtitle ${subtitle.name}: ${e.message}", e)
         }
       }
     } catch (cancellation: CancellationException) {
@@ -301,33 +299,31 @@ object SubtitleOps : KoinComponent {
       }
 
     if (subtitles.isNotEmpty()) {
-      withContext(Dispatchers.Main) {
-        if (!isGenerationCurrent(expectedGeneration)) return@withContext
-        val loadedPaths =
-          (0 until (PlaybackSession.getPropertyInt("track-list/count") ?: 0).coerceAtMost(512))
-            .mapNotNullTo(hashSetOf()) { PlaybackSession.getPropertyString("track-list/$it/external-filename") }
-        subtitles.forEachIndexed { index, subtitle ->
-          currentCoroutineContext().ensureActive()
-          if (!isGenerationCurrent(expectedGeneration)) return@forEachIndexed
-          if (subtitle.path in loadedPaths) return@forEachIndexed
-          // MPV command format: sub-add <url> [<flags> [<title>]]
-          // Keep tracks available while respecting the user's current subtitle-off state.
-          val flag = if (index == 0 && selectFirst) "select" else "auto"
-          val added =
-            expectedGeneration?.let { generation ->
-              PlaybackSession.addSubtitleTrack(
-                subtitle.path,
-                flag,
-                subtitle.name,
-                expectedGeneration = generation,
-              )
-            } ?: PlaybackSession.addSubtitleTrack(subtitle.path, flag, subtitle.name)
-          if (!added) {
-            retryNormalizedSubtitle(subtitle, flag, expectedGeneration)
-            return@forEachIndexed
-          }
-          Log.d(TAG, "Loaded local subtitle: ${subtitle.name} (flag=$flag)")
+      if (!isGenerationCurrent(expectedGeneration)) return
+      val loadedPaths =
+        (0 until (PlaybackSession.getPropertyInt("track-list/count") ?: 0).coerceAtMost(512))
+          .mapNotNullTo(hashSetOf()) { PlaybackSession.getPropertyString("track-list/$it/external-filename") }
+      subtitles.forEachIndexed { index, subtitle ->
+        currentCoroutineContext().ensureActive()
+        if (!isGenerationCurrent(expectedGeneration)) return@forEachIndexed
+        if (subtitle.path in loadedPaths) return@forEachIndexed
+        // MPV command format: sub-add <url> [<flags> [<title>]]
+        // Keep tracks available while respecting the user's current subtitle-off state.
+        val flag = if (index == 0 && selectFirst) "select" else "auto"
+        val added =
+          expectedGeneration?.let { generation ->
+            PlaybackSession.addSubtitleTrack(
+              subtitle.path,
+              flag,
+              subtitle.name,
+              expectedGeneration = generation,
+            )
+          } ?: PlaybackSession.addSubtitleTrack(subtitle.path, flag, subtitle.name)
+        if (!added) {
+          retryNormalizedSubtitle(subtitle, flag, expectedGeneration)
+          return@forEachIndexed
         }
+        Log.d(TAG, "Loaded local subtitle: ${subtitle.name} (flag=$flag)")
       }
     }
   }
